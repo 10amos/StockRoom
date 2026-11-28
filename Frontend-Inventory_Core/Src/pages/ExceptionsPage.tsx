@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import UnitHistoryDrawer from '../components/UnitHistoryDrawer'
 import {
   UNIT_STATUS_LABELS,
@@ -86,6 +87,7 @@ function formatActionError(error: unknown): string {
 
 export default function ExceptionsPage() {
   const { user } = useAuth()
+  const { notify } = useRealtime()
   const [activeTab, setActiveTab] = useState<ConsoleTab>('demo')
   const [searchValue, setSearchValue] = useState('')
   const [matchedUnits, setMatchedUnits] = useState<MatchedUnit[]>([])
@@ -185,6 +187,45 @@ export default function ExceptionsPage() {
       active = false
     }
   }, [])
+
+  useRealtimeEvent('unit:status_changed', (payload) => {
+    void loadServiceUnits()
+    if (searchedValue) {
+      void apiRequest<ProductSearchResponse>(
+        `/products?search=${encodeURIComponent(searchedValue)}`,
+      )
+        .then((response) => {
+          setMatchedUnits(response.matchedUnits ?? [])
+          setProductCount(response.items.length)
+        })
+        .catch(() => {})
+    }
+    notify('Unit status changed', `Status: ${payload.status}`)
+  })
+
+  useRealtimeEvent('stock:updated', (payload) => {
+    void loadServiceUnits()
+    notify(
+      'Stock updated',
+      payload.referenceNo
+        ? `${payload.source.replace(/_/g, ' ')} · ${payload.referenceNo}`
+        : payload.source.replace(/_/g, ' '),
+    )
+  })
+
+  useRealtimeEvent('transfer:updated', (payload) => {
+    notify(
+      'Transfer updated',
+      payload.transferNo ? `${payload.transferNo} (${payload.status})` : payload.status,
+    )
+  })
+
+  useRealtimeEvent('count:escalated', (payload) => {
+    notify(
+      payload.status === 'APPROVED' ? 'Escalated count approved' : 'Count escalated',
+      payload.scopeLabel ? `${payload.scopeLabel} (${payload.status})` : payload.status,
+    )
+  })
 
   const runSearch = useCallback(async (value: string) => {
     const query = value.trim()

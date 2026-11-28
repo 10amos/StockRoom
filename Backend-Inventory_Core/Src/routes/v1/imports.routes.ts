@@ -7,6 +7,7 @@ import type { PoolClient } from 'pg';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles } from '../../middleware/auth';
 import { isValidImei15 } from '../../utils/imei';
+import { emitStockUpdated } from '../../realtime/socket';
 
 const router = Router();
 const SITE_COLUMNS = [
@@ -992,6 +993,13 @@ router.post(
         [loadedCount, correctedCount, excludedCount, batch.id],
       );
       await client.query('COMMIT');
+      emitStockUpdated(req.auth!.companyId, {
+        source: 'legacy_import',
+        batchId: batch.id,
+        loadedCount,
+        correctedCount,
+        excludedCount,
+      });
       res.status(201).json({
         batch: {
           ...batch,

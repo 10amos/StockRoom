@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import './CountsPage.css'
 
 const ADJUSTMENT_REASONS = [
@@ -77,6 +78,7 @@ function getApprovalError(error: unknown, role: string | undefined): string {
 
 export default function CountsPage() {
   const { user } = useAuth()
+  const { notify } = useRealtime()
   const quantityInputRefs = useRef<Array<HTMLInputElement | null>>([])
   const [sites, setSites] = useState<SiteOption[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
@@ -127,6 +129,47 @@ export default function CountsPage() {
       active = false
     }
   }, [])
+
+  useRealtimeEvent('count:escalated', (payload) => {
+    setSubmission((current) =>
+      current && current.countId === payload.countId
+        ? { ...current, status: payload.status }
+        : current,
+    )
+    notify(
+      payload.status === 'APPROVED' ? 'Escalated count approved' : 'Count escalated',
+      payload.scopeLabel ? `${payload.scopeLabel} (${payload.status})` : payload.status,
+    )
+  })
+
+  useRealtimeEvent('stock:updated', (payload) => {
+    void Promise.all([
+      apiRequest<{ items: SiteOption[] }>('/counts/sites'),
+      apiRequest<{ items: ProductOption[] }>('/products'),
+    ])
+      .then(([siteResponse, productResponse]) => {
+        setSites(siteResponse.items)
+        setProducts(productResponse.items)
+      })
+      .catch(() => {})
+    notify(
+      'Stock updated',
+      payload.referenceNo
+        ? `${payload.source.replace(/_/g, ' ')} · ${payload.referenceNo}`
+        : payload.source.replace(/_/g, ' '),
+    )
+  })
+
+  useRealtimeEvent('unit:status_changed', (payload) => {
+    notify('Unit status changed', `Status: ${payload.status}`)
+  })
+
+  useRealtimeEvent('transfer:updated', (payload) => {
+    notify(
+      'Transfer updated',
+      payload.transferNo ? `${payload.transferNo} (${payload.status})` : payload.status,
+    )
+  })
 
   function updateLine(index: number, patch: Partial<CountLineDraft>) {
     setLines((current) =>

@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import type { UserRole } from '../auth/permissions'
+import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import UnitHistoryDrawer from '../components/UnitHistoryDrawer'
 import {
   UNIT_STATUS_LABELS,
@@ -37,6 +38,7 @@ function formatCurrency(value: string | number | null): string {
 
 export default function LookupPage() {
   const { user } = useAuth()
+  const { notify } = useRealtime()
   const scannerInputRef = useRef<HTMLInputElement | null>(null)
   const billInputRef = useRef<HTMLInputElement | null>(null)
   const reasonInputRef = useRef<HTMLInputElement | null>(null)
@@ -177,6 +179,41 @@ export default function LookupPage() {
       window.requestAnimationFrame(() => reasonInputRef.current?.focus())
     }
   }, [activeForm])
+
+  useRealtimeEvent('stock:updated', (payload) => {
+    void runSearch(lastSearchQuery, {
+      reselectScanner: false,
+      preserveProduct: true,
+    })
+    notify(
+      'Stock updated',
+      payload.referenceNo
+        ? `${payload.source.replace(/_/g, ' ')} · ${payload.referenceNo}`
+        : payload.source.replace(/_/g, ' '),
+    )
+  })
+
+  useRealtimeEvent('unit:status_changed', (payload) => {
+    void runSearch(lastSearchQuery, {
+      reselectScanner: false,
+      preserveProduct: true,
+    })
+    notify('Unit status changed', `Status: ${payload.status}`)
+  })
+
+  useRealtimeEvent('transfer:updated', (payload) => {
+    notify(
+      'Transfer updated',
+      payload.transferNo ? `${payload.transferNo} (${payload.status})` : payload.status,
+    )
+  })
+
+  useRealtimeEvent('count:escalated', (payload) => {
+    notify(
+      payload.status === 'APPROVED' ? 'Escalated count approved' : 'Count escalated',
+      payload.scopeLabel ? `${payload.scopeLabel} (${payload.status})` : payload.status,
+    )
+  })
 
   function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
