@@ -1,8 +1,11 @@
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import v1Router from './routes/v1';
+import { initSocketServer } from './realtime/socket';
 
 const app = express();
+const server = http.createServer(app);
 const PORT = Number(process.env.PORT) || 4000;
 
 app.use(cors());
@@ -14,7 +17,9 @@ app.get('/', (_req, res) => {
 
 app.use('/api/v1', v1Router);
 
-app.listen(PORT, () => {
+initSocketServer(server);
+
+server.listen(PORT, () => {
   console.log(`StockRoom API listening on http://localhost:${PORT}`);
 });
 

@@ -53,6 +53,71 @@
   font-weight: 600;
 }
 
+.realtime-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.realtime-badge--live {
+  background: #e7f6ee;
+  color: #166534;
+  border: 1px solid #bce3cc;
+}
+
+.realtime-badge--reconnecting,
+.realtime-badge--disconnected {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
+.realtime-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.realtime-toast-stack {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 320px;
+  pointer-events: none;
+}
+
+.realtime-toast {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #173c4a;
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.realtime-toast strong {
+  font-weight: 600;
+}
+
+.realtime-toast span {
+  color: #d7e6ea;
+}
+
 .sign-out-button,
 .primary-button {
   border: 0;

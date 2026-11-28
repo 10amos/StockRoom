@@ -8,6 +8,7 @@ import type { UserRole } from './auth/permissions'
 import { NAVIGATION_ITEMS } from './auth/permissions'
 import { AuthProvider } from './auth/AuthContext'
 import ProtectedRoute from './auth/ProtectedRoute'
+import { SocketProvider } from './realtime/SocketProvider'
 import AppShell from './components/AppShell'
 import AdminPage from './pages/AdminPage'
 import CountsPage from './pages/CountsPage'
@@ -42,7 +43,8 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <Routes>
+        <SocketProvider>
+          <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route
             path="/"
@@ -134,6 +136,7 @@ export default function App() {
           </Route>
           <Route path="*" element={<Navigate to="/lookup" replace />} />
         </Routes>
+        </SocketProvider>
       </AuthProvider>
     </BrowserRouter>
   )

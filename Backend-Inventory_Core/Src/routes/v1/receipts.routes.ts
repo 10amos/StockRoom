@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { isValidImei15 } from '../../utils/imei';
+import { emitStockUpdated } from '../../realtime/socket';
 
 const router = Router();
 
@@ -195,6 +196,14 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
     );
 
     await client.query('COMMIT');
+
+    emitStockUpdated(companyId, {
+      source: 'receipt',
+      productId,
+      siteId: line.site_id,
+      quantityDelta: quantity,
+      referenceNo: line.po_number,
+    });
 
     // Optional R29 distributor list reconciliation
     let reconciliation = undefined;

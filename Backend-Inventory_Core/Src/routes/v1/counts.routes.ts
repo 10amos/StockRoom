@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
+import { emitCountEscalated, emitStockUpdated } from '../../realtime/socket';
 
 const router = Router();
 
@@ -116,6 +117,16 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
     await client.query('UPDATE stock_counts SET requires_escalation = $1 WHERE id = $2', [requiresEscalation, countId]);
     await client.query('COMMIT');
 
+    if (requiresEscalation) {
+      emitCountEscalated(companyId, {
+        countId,
+        siteId,
+        scopeLabel,
+        status: 'SUBMITTED',
+        requiresEscalation: true,
+      });
+    }
+
     // Blind count: omit systemQty in response to counter
     res.status(201).json({
       countId,
@@ -211,6 +222,19 @@ router.post('/:id/approve', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
       [userId, countId]
     );
     await client.query('COMMIT');
+    emitStockUpdated(companyId, {
+      source: 'count_approve',
+      siteId: count.site_id,
+      referenceNo: String(countId),
+    });
+    if (count.requires_escalation) {
+      emitCountEscalated(companyId, {
+        countId: String(countId),
+        siteId: count.site_id,
+        status: 'APPROVED',
+        requiresEscalation: true,
+      });
+    }
     res.json({ countId, status: 'APPROVED' });
   } catch (err: any) {
     await client.query('ROLLBACK');

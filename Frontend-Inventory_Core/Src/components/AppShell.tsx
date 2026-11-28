@@ -1,9 +1,11 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
 import { NAVIGATION_ITEMS } from '../auth/permissions'
+import { useRealtime } from '../realtime/SocketProvider'
 
 export default function AppShell() {
   const { user, logout } = useAuth()
+  const { status } = useRealtime()
   const navigate = useNavigate()
   if (!user) return null
 
@@ -24,6 +26,17 @@ export default function AppShell() {
           <span>Zenmark Digital</span>
         </div>
         <div className="account-bar">
+          <span
+            className={`realtime-badge realtime-badge--${status}`}
+            title={
+              status === 'live'
+                ? 'Live updates connected'
+                : 'Reconnecting to live updates'
+            }
+          >
+            <span className="realtime-badge-dot" aria-hidden="true" />
+            {status === 'live' ? 'Live' : 'Reconnecting'}
+          </span>
           <span className="account-role">
             {user.companyCode} · {user.role}
           </span>

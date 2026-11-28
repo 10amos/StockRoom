@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { withRedisLock } from '../../utils/lock';
+import { emitUnitStatusChanged } from '../../realtime/socket';
 
 const router = Router();
 
@@ -80,6 +81,12 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
       [companyId, unit.id, unit.status, unit.site_id, 'Marked faulty for service assessment', userId]
     );
     await client.query('COMMIT');
+    emitUnitStatusChanged(companyId, {
+      unitId: unit.id,
+      status: 'FAULTY',
+      previousStatus: unit.status,
+      siteId: unit.site_id,
+    });
     res.json({ unitId: unit.id, status: 'FAULTY' });
   } catch (err: any) {
     await client.query('ROLLBACK');
@@ -149,6 +156,12 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
       ]
     );
     await client.query('COMMIT');
+    emitUnitStatusChanged(companyId, {
+      unitId: unit.id,
+      status: 'AT_SERVICE_CENTRE',
+      previousStatus: 'FAULTY',
+      siteId: unit.site_id,
+    });
     res.json({ unitId: unit.id, status: 'AT_SERVICE_CENTRE' });
   } catch (err: any) {
     await client.query('ROLLBACK');
@@ -257,6 +270,14 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
     );
 
     await client.query('COMMIT');
+    emitUnitStatusChanged(companyId, {
+      unitId: original.id,
+      status: 'RETURNED_TO_BRAND',
+      previousStatus: 'AT_SERVICE_CENTRE',
+      siteId: returnSiteId,
+      productId: original.product_id,
+      replacementUnitId,
+    });
     res.status(201).json({
       originalUnitId: original.id,
       originalStatus: 'RETURNED_TO_BRAND',
@@ -340,6 +361,12 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
       [companyId, unitId, unit.site_id, userId]
     );
     await client.query('COMMIT');
+    emitUnitStatusChanged(companyId, {
+      unitId: unit.id,
+      status: 'DEMO',
+      previousStatus: 'SEALED',
+      siteId: unit.site_id,
+    });
     res.json({ unitId, status: 'DEMO' });
   } catch (err: any) {
     await client.query('ROLLBACK');
@@ -386,6 +413,12 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
       [companyId, unitId, unit.site_id, parsed.data.reason, userId]
     );
     await client.query('COMMIT');
+    emitUnitStatusChanged(companyId, {
+      unitId: unit.id,
+      status: 'OPEN_BOX',
+      previousStatus: 'DEMO',
+      siteId: unit.site_id,
+    });
     res.json({ unitId, status: 'OPEN_BOX' });
   } catch (err: any) {
     await client.query('ROLLBACK');
@@ -463,6 +496,14 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
         );
 
         await client.query('COMMIT');
+        emitUnitStatusChanged(companyId, {
+          unitId: unit.id,
+          status: 'SOLD',
+          previousStatus: unit.status,
+          siteId: unit.site_id,
+          productId: unit.product_id,
+          billNumber,
+        });
         res.json({ unitId, status: 'SOLD', billNumber });
       } catch (err) {
         await client.query('ROLLBACK');

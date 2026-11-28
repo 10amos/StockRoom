@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import './TransfersPage.css'
 
 type TransferMode = 'dispatch' | 'receive'
@@ -111,6 +112,7 @@ function formatTransferError(error: unknown, action: 'dispatch' | 'receive') {
 
 export default function TransfersPage() {
   const { user } = useAuth()
+  const { notify } = useRealtime()
   const [mode, setMode] = useState<TransferMode>('dispatch')
   const [sites, setSites] = useState<SiteOption[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
@@ -212,6 +214,61 @@ export default function TransfersPage() {
       setDispatchError(formatTransferError(error, 'dispatch'))
     }
   }
+
+  useRealtimeEvent('transfer:updated', (payload) => {
+    if (fromSiteId) {
+      void apiRequest<{ items: AvailableUnit[] }>(
+        `/transfers/available-units?siteId=${encodeURIComponent(fromSiteId)}`,
+      )
+        .then((response) => setAvailableUnits(response.items))
+        .catch(() => {})
+    }
+    if (receiveData && receiveData.transfer.id === payload.transferId) {
+      void apiRequest<TransferDetails>(
+        `/transfers/${encodeURIComponent(payload.transferId)}`,
+      )
+        .then((details) => setReceiveData(details))
+        .catch(() => {})
+    }
+    notify(
+      'Transfer updated',
+      payload.transferNo ? `${payload.transferNo} (${payload.status})` : payload.status,
+    )
+  })
+
+  useRealtimeEvent('stock:updated', (payload) => {
+    if (fromSiteId) {
+      void apiRequest<{ items: AvailableUnit[] }>(
+        `/transfers/available-units?siteId=${encodeURIComponent(fromSiteId)}`,
+      )
+        .then((response) => setAvailableUnits(response.items))
+        .catch(() => {})
+    }
+    notify(
+      'Stock updated',
+      payload.referenceNo
+        ? `${payload.source.replace(/_/g, ' ')} · ${payload.referenceNo}`
+        : payload.source.replace(/_/g, ' '),
+    )
+  })
+
+  useRealtimeEvent('unit:status_changed', (payload) => {
+    if (fromSiteId) {
+      void apiRequest<{ items: AvailableUnit[] }>(
+        `/transfers/available-units?siteId=${encodeURIComponent(fromSiteId)}`,
+      )
+        .then((response) => setAvailableUnits(response.items))
+        .catch(() => {})
+    }
+    notify('Unit status changed', `Status: ${payload.status}`)
+  })
+
+  useRealtimeEvent('count:escalated', (payload) => {
+    notify(
+      payload.status === 'APPROVED' ? 'Escalated count approved' : 'Count escalated',
+      payload.scopeLabel ? `${payload.scopeLabel} (${payload.status})` : payload.status,
+    )
+  })
 
   function updateDispatchLine(index: number, patch: Partial<DispatchLine>) {
     setDispatchLines((current) =>

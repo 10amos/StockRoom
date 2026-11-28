@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { withRedisLock } from '../../utils/lock';
+import { emitStockUpdated, emitTransferUpdated } from '../../realtime/socket';
 
 const router = Router();
 
@@ -216,6 +217,18 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
       }
 
       await client.query('COMMIT');
+      emitTransferUpdated(companyId, {
+        transferId: transfer.id,
+        transferNo,
+        status: transfer.status,
+        fromSiteId,
+        toSiteId,
+      });
+      emitStockUpdated(companyId, {
+        source: 'transfer_dispatch',
+        siteId: fromSiteId,
+        referenceNo: transferNo,
+      });
       res.status(201).json({ transfer });
     } catch (err: any) {
       await client.query('ROLLBACK');
@@ -351,6 +364,17 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
     );
 
     await client.query('COMMIT');
+    emitTransferUpdated(companyId, {
+      transferId: transfer.id,
+      transferNo: transfer.transfer_no,
+      status: finalStatus,
+      toSiteId: transfer.to_site_id,
+    });
+    emitStockUpdated(companyId, {
+      source: 'transfer_receive',
+      siteId: transfer.to_site_id,
+      referenceNo: transfer.transfer_no,
+    });
     res.json({ transferId, status: finalStatus });
   } catch (err: any) {
     await client.query('ROLLBACK');
