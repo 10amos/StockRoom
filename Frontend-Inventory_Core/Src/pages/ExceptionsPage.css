@@ -1,62 +1,138 @@
+@keyframes exFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .exceptions-page {
-  width: min(100%, 1120px);
-  margin: 0 auto;
-  color: #293b43;
+  --ex-bg: #0b1120;
+  --ex-surface-lowest: #111827;
+  --ex-surface-low: #1e293b;
+  --ex-surface-container: #334155;
+  --ex-on-surface: #f8fafc;
+  --ex-on-surface-variant: #94a3b8;
+  --ex-on-secondary-container: #cbd5e1;
+  --ex-outline: #64748b;
+  --ex-outline-variant: #334155;
+  --ex-primary: #2563eb;
+  --ex-on-primary: #ffffff;
+  --ex-primary-container: #1e3a8a;
+  --ex-on-primary-container: #dbeafe;
+  --ex-success: #10b981;
+  --ex-success-container: #064e3b;
+  --ex-on-success-container: #a7f3d0;
+  --ex-warning: #f59e0b;
+  --ex-warning-container: #78350f;
+  --ex-on-warning-container: #fde68a;
+  --ex-error: #ef4444;
+  --ex-error-container: #7f1d1d;
+  --ex-on-error-container: #fecaca;
+  --ex-info: #818cf8;
+  --ex-info-container: #312e81;
+  --ex-on-info-container: #e0e7ff;
+  --ex-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ex-font-mono: 'Spline Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  margin: -24px -28px;
+  padding: 20px;
+  min-height: calc(100vh - 56px);
+  background-color: var(--ex-bg);
+  color: var(--ex-on-surface);
+  font-family: var(--ex-font-sans);
+}
+
+@media (max-width: 680px) {
+  .exceptions-page {
+    margin: -18px -14px;
+    padding: 16px;
+  }
+}
+
+.exceptions-page .mono {
+  font-family: var(--ex-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .exceptions-heading {
-  margin-bottom: 15px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--ex-outline-variant);
+  padding-bottom: 12px;
+  animation: exFadeSlideUp 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.exceptions-heading .eyebrow {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ex-on-surface-variant);
 }
 
 .exceptions-heading h1 {
   margin: 0;
-  color: #20343d;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.35px;
+  color: var(--ex-on-surface);
+  font-size: 18px;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  font-weight: 600;
 }
 
 .exceptions-subtitle {
   margin: 4px 0 0;
-  color: #6b7a82;
+  color: var(--ex-on-surface-variant);
   font-size: 12px;
+  line-height: 16px;
 }
 
 .exceptions-tabs {
   display: flex;
-  gap: 5px;
+  gap: 6px;
   width: fit-content;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
   padding: 4px;
-  border: 1px solid #e0e6e9;
-  border-radius: 5px;
-  background: #edf1f2;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 8px;
+  background: var(--ex-surface-lowest);
 }
 
 .exceptions-tab {
-  min-height: 31px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 4px;
-  color: #586971;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--ex-on-surface-variant);
   background: transparent;
   cursor: pointer;
   font: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+  transition: background-color 100ms ease-out, color 100ms ease-out, border-color 100ms ease-out;
+}
+
+.exceptions-tab:hover {
+  background: var(--ex-surface-low);
+  color: var(--ex-on-surface);
 }
 
 .exceptions-tab.active {
-  color: #214f5b;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(22 50 60 / 12%);
+  color: var(--ex-on-primary-container);
+  background: var(--ex-primary-container);
+  border-color: var(--ex-primary);
+  font-weight: 600;
 }
 
 .exception-panel {
-  padding: 16px 18px;
-  border: 1px solid #e0e6e9;
-  border-radius: 6px;
-  background: #fff;
+  padding: 16px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 8px;
+  background: var(--ex-surface-lowest);
+  animation: exFadeSlideUp 220ms cubic-bezier(0.2, 0, 0, 1) 40ms both;
 }
 
 .exception-panel-heading,
@@ -72,22 +148,25 @@
 }
 
 .exception-panel-heading {
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ex-outline-variant);
+  flex-wrap: wrap;
 }
 
 .exception-panel-heading h2 {
   margin: 0;
-  color: #30464f;
-  font-size: 14px;
-  font-weight: 650;
+  color: var(--ex-on-surface);
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .step-label {
   margin: 0 0 2px;
-  color: #77868d;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  color: var(--ex-on-surface-variant);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
@@ -103,45 +182,48 @@
   display: grid;
   min-width: 0;
   gap: 5px;
-  color: #43565e;
-  font-size: 11px;
-  font-weight: 600;
+  color: var(--ex-on-surface);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .exception-field input {
   width: 100%;
-  min-height: 35px;
-  padding: 6px 9px;
-  border: 1px solid #cbd5da;
-  border-radius: 4px;
-  color: #2b3f47;
-  background: #fff;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 6px;
+  color: var(--ex-on-surface);
+  background: var(--ex-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
 }
 
 .exception-field input:focus {
-  border-color: #347b88;
-  outline: 2px solid rgb(52 123 136 / 13%);
+  border-color: var(--ex-primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
+  outline: none;
 }
 
 .exception-primary-button {
-  min-height: 34px;
-  padding: 0 12px;
+  min-height: 36px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 4px;
-  color: #fff;
-  background: #235d6a;
+  border-radius: 6px;
+  color: var(--ex-on-primary);
+  background: var(--ex-primary);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
+  transition: background-color 100ms ease-out, color 100ms ease-out;
 }
 
 .exception-primary-button:hover:not(:disabled) {
-  background: #194b57;
+  background: var(--ex-on-primary-container);
+  color: #0f172a;
 }
 
 .exception-primary-button:disabled {
@@ -150,23 +232,23 @@
 }
 
 .exception-banner {
-  margin-bottom: 10px;
-  padding: 9px 11px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
   border: 1px solid;
-  border-radius: 5px;
-  font-size: 11px;
+  border-radius: 6px;
+  font-size: 12px;
 }
 
 .exception-banner.error {
-  border-color: #e8c1bd;
-  color: #8c302c;
-  background: #fff6f5;
+  border-color: var(--ex-error);
+  color: var(--ex-on-error-container);
+  background: var(--ex-error-container);
 }
 
 .exception-banner.success {
-  border-color: #c8dfd3;
-  color: #245c3e;
-  background: #f1f8f3;
+  border-color: var(--ex-success);
+  color: var(--ex-on-success-container);
+  background: var(--ex-success-container);
 }
 
 .search-results-heading {
@@ -174,32 +256,33 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin: 14px 0 8px;
+  margin: 16px 0 8px;
 }
 
 .search-results-heading h3,
 .management-heading h3 {
   margin: 0;
-  color: #344a53;
+  color: var(--ex-on-surface);
   font-size: 13px;
+  font-weight: 600;
 }
 
 .search-results-heading > span {
-  color: #718089;
-  font-size: 10px;
+  color: var(--ex-on-surface-variant);
+  font-size: 12px;
 }
 
 .exception-unit-list {
   display: grid;
-  gap: 7px;
+  gap: 8px;
 }
 
 .exception-unit-card {
   flex-wrap: wrap;
-  padding: 10px 11px;
-  border: 1px solid #e6ecee;
-  border-radius: 4px;
-  background: #fbfcfc;
+  padding: 12px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 6px;
+  background: var(--ex-bg);
 }
 
 .exception-unit-info {
@@ -211,9 +294,9 @@
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 7px;
-  color: #20343d;
-  font-size: 12px;
+  gap: 8px;
+  color: var(--ex-on-surface);
+  font-size: 13px;
 }
 
 .exception-identifiers {
@@ -221,15 +304,16 @@
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 4px;
-  color: #465962;
-  font-size: 10px;
+  color: var(--ex-on-secondary-container);
+  font-family: var(--ex-font-mono);
+  font-size: 11px;
 }
 
 .exception-unit-meta {
   justify-content: flex-start;
   margin-top: 6px;
-  color: #687981;
-  font-size: 10px;
+  color: var(--ex-on-surface-variant);
+  font-size: 11px;
 }
 
 .exception-unit-actions {
@@ -239,42 +323,45 @@
 
 .exception-action-button,
 .history-button {
-  min-height: 29px;
-  padding: 0 9px;
-  border: 1px solid #c8d6da;
-  border-radius: 4px;
-  color: #315964;
-  background: #f5f8f8;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 6px;
+  color: var(--ex-on-surface);
+  background: var(--ex-surface-low);
   cursor: pointer;
   font: inherit;
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .exception-action-button {
-  border-color: #235d6a;
-  color: #fff;
-  background: #235d6a;
+  border-color: var(--ex-primary);
+  color: var(--ex-on-primary);
+  background: var(--ex-primary);
 }
 
 .exception-action-button:hover:not(:disabled) {
-  background: #194b57;
+  background: var(--ex-on-primary-container);
+  color: #0f172a;
 }
 
 .exception-action-button.secondary,
 .history-button {
-  color: #315964;
-  background: #f5f8f8;
+  color: var(--ex-on-surface);
+  background: var(--ex-surface-low);
+  border-color: var(--ex-outline-variant);
 }
 
 .exception-action-button.selected {
-  color: #fff;
-  background: #1d6571;
+  color: var(--ex-on-primary-container);
+  background: var(--ex-primary-container);
+  border-color: var(--ex-primary);
 }
 
 .history-button:hover:not(:disabled),
 .exception-action-button.secondary:hover:not(:disabled) {
-  background: #eaf1f2;
+  background: var(--ex-surface-container);
 }
 
 .history-button:disabled {
@@ -289,7 +376,7 @@
   gap: 8px;
   width: 100%;
   padding-top: 10px;
-  border-top: 1px dashed #d3dde2;
+  border-top: 1px dashed var(--ex-outline-variant);
 }
 
 .demo-policy-note {
@@ -297,11 +384,12 @@
   align-items: center;
   gap: 8px;
   margin-top: 12px;
-  padding: 8px 10px;
-  border-left: 3px solid #8a65a7;
-  color: #5e4d6d;
-  background: #f8f3fb;
-  font-size: 10px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--ex-info);
+  border-radius: 0 6px 6px 0;
+  color: var(--ex-on-info-container);
+  background: var(--ex-info-container);
+  font-size: 12px;
 }
 
 .demo-policy-note strong {
@@ -309,22 +397,22 @@
 }
 
 .exception-empty {
-  margin: 10px 0;
-  color: #718089;
-  font-size: 11px;
+  margin: 12px 0;
+  color: var(--ex-on-surface-variant);
+  font-size: 12px;
 }
 
 .service-workspace {
   display: grid;
-  gap: 12px;
+  gap: 14px;
 }
 
 .unit-management-panel {
   margin-top: 12px;
-  padding: 12px;
-  border: 1px solid #dfe8ea;
-  border-radius: 5px;
-  background: #f8fafb;
+  padding: 14px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 8px;
+  background: var(--ex-bg);
 }
 
 .management-heading {
@@ -332,11 +420,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
-}
-
-.management-heading h3 {
-  font-size: 13px;
+  margin-bottom: 12px;
 }
 
 .management-action {
@@ -349,8 +433,8 @@
 .management-action p,
 .replacement-form > p {
   margin: 0;
-  color: #65757c;
-  font-size: 11px;
+  color: var(--ex-on-surface-variant);
+  font-size: 12px;
 }
 
 .service-action-form {
@@ -376,7 +460,7 @@
 }
 
 .aging-panel {
-  padding-bottom: 12px;
+  padding-bottom: 14px;
 }
 
 .aging-tools {
@@ -384,39 +468,43 @@
 }
 
 .threshold-chip {
-  padding: 5px 8px;
-  border: 1px solid #e5dfc9;
-  border-radius: 12px;
-  color: #725e23;
-  background: #fbf7e9;
-  font-size: 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--ex-warning);
+  border-radius: 9999px;
+  color: var(--ex-on-warning-container);
+  background: var(--ex-warning-container);
+  font-family: var(--ex-font-mono);
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .aging-table-wrap {
-  max-height: 260px;
+  max-height: 300px;
   overflow: auto;
-  border: 1px solid #e2e8ea;
-  border-radius: 4px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 8px;
 }
 
 .aging-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .aging-table th {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 7px 8px;
-  color: #687981;
-  background: #f5f8f9;
-  font-size: 10px;
-  font-weight: 650;
+  padding: 8px 10px;
+  color: var(--ex-on-secondary-container);
+  background: var(--ex-surface-low);
+  border-bottom: 1px solid var(--ex-outline-variant);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   text-align: left;
 }
 
@@ -441,9 +529,9 @@
 }
 
 .aging-table td {
-  padding: 7px 8px;
-  border-top: 1px solid #edf0f1;
-  color: #53656c;
+  padding: 9px 10px;
+  border-top: 1px solid var(--ex-outline-variant);
+  color: var(--ex-on-secondary-container);
   vertical-align: middle;
 }
 
@@ -453,42 +541,44 @@
 }
 
 .aging-table td strong {
-  color: #344a53;
-  font-size: 10px;
+  color: var(--ex-on-surface);
+  font-size: 12px;
   font-weight: 600;
 }
 
 .aging-table td span {
   margin-top: 3px;
-  color: #728088;
+  color: var(--ex-on-surface-variant);
   overflow-wrap: anywhere;
 }
 
 .aging-table tr.overdue-row {
-  background: #fff9f0;
+  background: rgba(127, 29, 29, 0.22);
 }
 
 .aging-table td .days-outstanding {
-  color: #405b63;
-  font-size: 11px;
-  font-weight: 650;
+  color: var(--ex-on-surface);
+  font-family: var(--ex-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .aging-table td .days-outstanding.overdue {
-  color: #9c4a26;
+  color: var(--ex-error);
 }
 
 .aging-table td .overdue-label {
-  color: #9c4a26;
-  font-size: 9px;
+  color: var(--ex-on-error-container);
+  font-size: 10px;
   font-weight: 600;
 }
 
 .service-note-actions {
-  padding: 10px 13px;
-  border: 1px solid #dfe8ea;
-  border-radius: 5px;
-  background: #fff;
+  padding: 12px 14px;
+  border: 1px solid var(--ex-outline-variant);
+  border-radius: 8px;
+  background: var(--ex-surface-lowest);
 }
 
 .service-note-actions div {
@@ -497,17 +587,24 @@
 }
 
 .service-note-actions strong {
-  color: #344a53;
-  font-size: 11px;
+  color: var(--ex-on-surface);
+  font-size: 12px;
 }
 
 .service-note-actions span {
-  color: #718089;
-  font-size: 10px;
+  color: var(--ex-on-surface-variant);
+  font-size: 11px;
 }
 
 .print-service-note {
   display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .exceptions-heading,
+  .exception-panel {
+    animation: none;
+  }
 }
 
 @media (max-width: 900px) {

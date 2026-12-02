@@ -1,17 +1,21 @@
 .app-shell {
   min-height: 100vh;
-  background: #f5f7f9;
+  background: #0b1120;
+  color: #f8fafc;
 }
 
 .app-header {
-  height: 56px;
+  height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 0 24px;
-  background: #fff;
-  border-bottom: 1px solid #dfe5e9;
+  padding: 0 16px;
+  background: #111827;
+  border-bottom: 1px solid #334155;
+  position: sticky;
+  top: 0;
+  z-index: 30;
 }
 
 .brand-lockup,
@@ -21,61 +25,63 @@
 }
 
 .brand-lockup {
-  gap: 12px;
+  gap: 10px;
   white-space: nowrap;
 }
 
 .brand-lockup strong,
 .login-brand strong {
-  color: #173c4a;
-  font-size: 17px;
-  letter-spacing: -0.3px;
+  color: #f8fafc;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .brand-lockup span,
 .login-brand span {
-  color: #77848b;
+  color: #94a3b8;
   font-size: 12px;
 }
 
 .account-bar {
-  gap: 20px;
-  color: #44535b;
-  font-size: 13px;
+  gap: 14px;
+  color: #f8fafc;
+  font-size: 12px;
 }
 
 .account-role {
-  color: #52646d;
+  color: #94a3b8;
   font-size: 12px;
 }
 
 .account-name {
-  font-weight: 600;
+  font-weight: 500;
+  color: #f8fafc;
 }
 
 .realtime-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
   letter-spacing: 0.01em;
   user-select: none;
 }
 
 .realtime-badge--live {
-  background: #e7f6ee;
-  color: #166534;
-  border: 1px solid #bce3cc;
+  background: #064e3b;
+  color: #a7f3d0;
+  border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
 .realtime-badge--reconnecting,
 .realtime-badge--disconnected {
-  background: #fef3c7;
-  color: #92400e;
-  border: 1px solid #fde68a;
+  background: #78350f;
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.35);
 }
 
 .realtime-badge-dot {
@@ -128,51 +134,56 @@
 }
 
 .sign-out-button {
-  padding: 7px 10px;
-  color: #244b59;
-  background: #eef4f5;
+  padding: 6px 10px;
+  color: #cbd5e1;
+  background: #1e293b;
+  border: 1px solid #334155;
   font-size: 12px;
+  transition: background-color 100ms ease-out, color 100ms ease-out;
 }
 
 .sign-out-button:hover {
-  background: #e1ecee;
+  background: #334155;
+  color: #f8fafc;
 }
 
 .app-body {
-  min-height: calc(100vh - 57px);
+  min-height: calc(100vh - 52px);
   display: flex;
 }
 
 .sidebar {
-  width: 194px;
-  flex: 0 0 194px;
-  padding: 18px 12px;
-  background: #fff;
-  border-right: 1px solid #dfe5e9;
+  width: 200px;
+  flex: 0 0 200px;
+  padding: 12px 8px;
+  background: #111827;
+  border-right: 1px solid #334155;
 }
 
 .sidebar nav {
   display: grid;
-  gap: 3px;
+  gap: 4px;
 }
 
 .nav-link {
-  padding: 9px 11px;
-  border-radius: 4px;
-  color: #52616a;
+  padding: 8px 12px;
+  border-radius: 6px;
+  color: #94a3b8;
   font-size: 13px;
+  font-weight: 500;
   text-decoration: none;
+  transition: background-color 100ms ease-out, color 100ms ease-out;
 }
 
 .nav-link:hover {
-  background: #f3f6f7;
-  color: #173c4a;
+  background: #1e293b;
+  color: #f8fafc;
 }
 
 .nav-link.active {
-  background: #eaf2f3;
-  color: #174b58;
-  font-weight: 650;
+  background: #1e3a8a;
+  color: #dbeafe;
+  font-weight: 600;
 }
 
 .main-content {

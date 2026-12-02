@@ -1,0 +1,452 @@
+// use prisma-8
+// Contract inferred from the live database schema. Edit as needed, then run `prisma contract emit`.
+
+model Companies {
+  id                   Uuid                                  @id(map: "companies_pkey") @default(sql`gen_random_uuid()`)
+  code                 String(storage: varchar, length: 32)  @unique(map: "companies_code_key")
+  name                 String(storage: varchar, length: 160)
+  isActive             Boolean                               @default(true) @map("is_active")
+  createdAt            DateTime(precision: 6)                @default(now()) @map("created_at")
+  importBatchRows      ImportBatchRows[]
+  importBatches        ImportBatches[]
+  inventoryUnits       InventoryUnits[]
+  itemVariants         ItemVariants[]
+  locations            Locations[]
+  products             Products[]
+  purchaseOrders       PurchaseOrders[]
+  sites                Sites[]
+  staffRoleAssignments StaffRoleAssignments[]
+  staffRoles           StaffRoles[]
+  stockCounts          StockCounts[]
+  stockLedgers         StockLedger[]
+  transfers            Transfers[]
+  unitHistories        UnitHistory[]
+  users                Users[]
+
+  @@map("companies")
+}
+
+model Products {
+  id             Uuid                                   @id(map: "products_pkey") @default(sql`gen_random_uuid()`)
+  companyId      Uuid                                   @map("company_id")
+  sku            String(storage: varchar, length: 80)
+  brand          String(storage: varchar, length: 100)
+  category       String(storage: varchar, length: 80)
+  modelName      String(storage: varchar, length: 160)  @map("model_name")
+  variantSpec    String(storage: varchar, length: 160)? @map("variant_spec")
+  hsnCode        String(storage: varchar, length: 32)?  @map("hsn_code")
+  mrp            Decimal(precision: 12, scale: 2)?
+  isSerialized   Boolean                                @default(true) @map("is_serialized")
+  isDiscontinued Boolean                                @default(false) @map("is_discontinued")
+  createdAt      DateTime(precision: 6)                 @default(now()) @map("created_at")
+  updatedAt      DateTime(precision: 6)                 @default(now()) @map("updated_at")
+  itemCode       String(storage: varchar, length: 80)   @map("item_code")
+  countLines     CountLines[]
+  inventoryUnits InventoryUnits[]
+  itemVariants   ItemVariants[]
+  poLines        PoLines[]
+  stockLedgers   StockLedger[]
+  transferItems  TransferItems[]
+  company        Companies                              @relation(fields: [companyId], references: [id], map: "products_company_id_fkey", index: "products_company_id_sku_key")
+
+  @@unique([companyId, sku], map: "products_company_id_sku_key")
+  @@unique([companyId, itemCode], map: "uq_products_company_item_code")
+  @@index([companyId, brand, modelName], map: "idx_products_company_search")
+  @@check(expression: sql`((mrp IS NULL) OR (mrp >= (0)::numeric))`, map: "products_mrp_check")
+  @@map("products")
+}
+
+model Sites {
+  id                       Uuid                                   @id(map: "sites_pkey") @default(sql`gen_random_uuid()`)
+  companyId                Uuid                                   @map("company_id")
+  code                     String(storage: varchar, length: 32)
+  name                     String(storage: varchar, length: 160)
+  siteType                 String(storage: varchar, length: 16)   @map("site_type")
+  isActive                 Boolean                                @default(true) @map("is_active")
+  createdAt                DateTime(precision: 6)                 @default(now()) @map("created_at")
+  city                     String(storage: varchar, length: 120)?
+  inventoryUnits           InventoryUnits[]
+  locations                Locations[]
+  purchaseOrders           PurchaseOrders[]
+  staffRoleAssignments     StaffRoleAssignments[]
+  stockCounts              StockCounts[]
+  stockLedgers             StockLedger[]
+  userSites                UserSites[]
+  company                  Companies                              @relation(fields: [companyId], references: [id], map: "sites_company_id_fkey", index: "sites_company_id_code_key")
+  transfers                Transfers[]                            @relation(name: "transfers_from_site_id_fkey")
+  transfersTransfers       Transfers[]                            @relation(name: "transfers_to_site_id_fkey")
+  unitHistories            UnitHistory[]                          @relation(name: "unit_history_from_site_id_fkey")
+  unitHistoriesUnitHistory UnitHistory[]                          @relation(name: "unit_history_to_site_id_fkey")
+
+  @@unique([companyId, code], map: "sites_company_id_code_key")
+  @@check(expression: sql`((site_type)::text = ANY ((ARRAY['CENTRAL'::character varying, 'STORE'::character varying])::text[]))`, map: "sites_site_type_check")
+  @@map("sites")
+}
+
+model Users {
+  id                                       Uuid                                  @id(map: "users_pkey") @default(sql`gen_random_uuid()`)
+  companyId                                Uuid                                  @map("company_id")
+  email                                    String(storage: varchar, length: 180)
+  fullName                                 String(storage: varchar, length: 160) @map("full_name")
+  passwordHash                             String                                @map("password_hash")
+  role                                     String(storage: varchar, length: 32)
+  isActive                                 Boolean                               @default(true) @map("is_active")
+  createdAt                                DateTime(precision: 6)                @default(now()) @map("created_at")
+  updatedAt                                DateTime(precision: 6)                @default(now()) @map("updated_at")
+  importBatches                            ImportBatches[]
+  stockLedgers                             StockLedger[]
+  unitHistories                            UnitHistory[]
+  userSites                                UserSites[]
+  staffRoleAssignments                     StaffRoleAssignments[]                @relation(name: "staff_role_assignments_assigned_by_fkey")
+  staffRoleAssignmentsStaffRoleAssignments StaffRoleAssignments[]                @relation(name: "staff_role_assignments_user_id_fkey")
+  stockCounts                              StockCounts[]                         @relation(name: "stock_counts_approved_by_fkey")
+  stockCountsStockCounts                   StockCounts[]                         @relation(name: "stock_counts_created_by_fkey")
+  transfers                                Transfers[]                           @relation(name: "transfers_dispatched_by_fkey")
+  transfersTransfers                       Transfers[]                           @relation(name: "transfers_received_by_fkey")
+  company                                  Companies                             @relation(fields: [companyId], references: [id], map: "users_company_id_fkey", index: "users_company_id_email_key")
+
+  @@unique([companyId, email], map: "users_company_id_email_key")
+  @@check(expression: sql`((role)::text = ANY ((ARRAY['ADMINISTRATOR'::character varying, 'CENTRAL_STORE'::character varying, 'STORE_MANAGER'::character varying, 'STORE_STAFF'::character varying, 'SERVICE_ADMIN'::character varying, 'SERVICE_RETURNS'::character varying, 'VIEWER'::character varying])::text[]))`, map: "users_role_check")
+  @@map("users")
+}
+
+model StockCounts {
+  id                 Uuid                                  @id(map: "stock_counts_pkey") @default(sql`gen_random_uuid()`)
+  companyId          Uuid                                  @map("company_id")
+  siteId             Uuid                                  @map("site_id")
+  scopeLabel         String(storage: varchar, length: 160) @map("scope_label")
+  status             String(storage: varchar, length: 20)  @default("OPEN")
+  requiresEscalation Boolean                               @default(false) @map("requires_escalation")
+  createdBy          Uuid?                                 @map("created_by")
+  approvedBy         Uuid?                                 @map("approved_by")
+  createdAt          DateTime(precision: 6)                @default(now()) @map("created_at")
+  approvedAt         DateTime(precision: 6)?               @map("approved_at")
+  countLines         CountLines[]
+  users              Users?                                @relation(name: "stock_counts_approved_by_fkey", fields: [approvedBy], references: [id], map: "stock_counts_approved_by_fkey", index: false)
+  company            Companies                             @relation(fields: [companyId], references: [id], map: "stock_counts_company_id_fkey", index: false)
+  usersUsers         Users?                                @relation(name: "stock_counts_created_by_fkey", fields: [createdBy], references: [id], map: "stock_counts_created_by_fkey", index: false)
+  site               Sites                                 @relation(fields: [siteId], references: [id], map: "stock_counts_site_id_fkey", index: false)
+
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['OPEN'::character varying, 'SUBMITTED'::character varying, 'APPROVED'::character varying])::text[]))`, map: "stock_counts_status_check")
+  @@map("stock_counts")
+}
+
+model CountLines {
+  id                Uuid                                  @id(map: "count_lines_pkey") @default(sql`gen_random_uuid()`)
+  countId           Uuid                                  @map("count_id")
+  productId         Uuid                                  @map("product_id")
+  scannedIdentifier String(storage: varchar, length: 80)? @map("scanned_identifier")
+  systemQty         Int                                   @default(0) @map("system_qty")
+  countedQty        Int                                   @map("counted_qty")
+  adjustmentReason  String(storage: varchar, length: 40)? @map("adjustment_reason")
+  reasonNote        String?                               @map("reason_note")
+  count             StockCounts                           @relation(fields: [countId], references: [id], map: "count_lines_count_id_fkey", index: false)
+  product           Products                              @relation(fields: [productId], references: [id], map: "count_lines_product_id_fkey", index: false)
+
+  @@check(expression: sql`((adjustment_reason IS NULL) OR ((adjustment_reason)::text = ANY ((ARRAY['DAMAGED'::character varying, 'THEFT_SUSPECTED'::character varying, 'MISCOUNT'::character varying, 'FOUND'::character varying, 'WRONG_UNIT_RECEIVED'::character varying, 'OTHER'::character varying])::text[])))`, map: "count_lines_adjustment_reason_check")
+  @@check(expression: sql`(counted_qty >= 0)`, map: "count_lines_counted_qty_check")
+  @@map("count_lines")
+}
+
+model ImportBatches {
+  id              Uuid                                  @id(map: "import_batches_pkey") @default(sql`gen_random_uuid()`)
+  companyId       Uuid                                  @map("company_id")
+  fileName        String(storage: varchar, length: 255) @map("file_name")
+  fileSha256      String(storage: varchar, length: 64)  @map("file_sha256")
+  totalRows       Int                                   @default(0) @map("total_rows")
+  loadedCount     Int                                   @default(0) @map("loaded_count")
+  correctedCount  Int                                   @default(0) @map("corrected_count")
+  excludedCount   Int                                   @default(0) @map("excluded_count")
+  createdBy       Uuid?                                 @map("created_by")
+  createdAt       DateTime(precision: 6)                @default(now()) @map("created_at")
+  importBatchRows ImportBatchRows[]
+  company         Companies                             @relation(fields: [companyId], references: [id], map: "import_batches_company_id_fkey", index: "import_batches_company_id_file_sha256_key")
+  users           Users?                                @relation(fields: [createdBy], references: [id], map: "import_batches_created_by_fkey", index: false)
+
+  @@unique([companyId, fileSha256], map: "import_batches_company_id_file_sha256_key")
+  @@map("import_batches")
+}
+
+model ImportBatchRows {
+  id          Uuid                                 @id(map: "import_batch_rows_pkey") @default(sql`gen_random_uuid()`)
+  batchId     Uuid                                 @map("batch_id")
+  companyId   Uuid                                 @map("company_id")
+  rowNumber   Int                                  @map("row_number")
+  disposition String(storage: varchar, length: 28)
+  notes       String                               @default("")
+  rawPayload  Json(storage: jsonb)                 @default(json`{}`) @map("raw_payload")
+  batch       ImportBatches                        @relation(fields: [batchId], references: [id], map: "import_batch_rows_batch_id_fkey", index: "import_batch_rows_batch_id_row_number_key")
+  company     Companies                            @relation(fields: [companyId], references: [id], map: "import_batch_rows_company_id_fkey", index: false)
+
+  @@unique([batchId, rowNumber], map: "import_batch_rows_batch_id_row_number_key")
+  @@index([batchId, disposition, rowNumber], map: "idx_import_batch_rows_batch_disposition")
+  @@check(expression: sql`((disposition)::text = ANY ((ARRAY['LOADED'::character varying, 'LOADED_WITH_CORRECTION'::character varying, 'EXCLUDED'::character varying])::text[]))`, map: "import_batch_rows_disposition_check")
+  @@check(expression: sql`(row_number > 0)`, map: "import_batch_rows_row_number_check")
+  @@map("import_batch_rows")
+}
+
+model Locations {
+  id             Uuid                                  @id(map: "locations_pkey") @default(sql`gen_random_uuid()`)
+  companyId      Uuid                                  @map("company_id")
+  siteId         Uuid                                  @map("site_id")
+  code           String(storage: varchar, length: 32)
+  name           String(storage: varchar, length: 160)
+  locationType   String(storage: varchar, length: 32)  @default("STORAGE") @map("location_type")
+  zone           String(storage: varchar, length: 64)?
+  aisle          String(storage: varchar, length: 32)?
+  shelf          String(storage: varchar, length: 32)?
+  bin            String(storage: varchar, length: 32)?
+  isDefault      Boolean                               @default(false) @map("is_default")
+  isActive       Boolean                               @default(true) @map("is_active")
+  createdAt      DateTime(precision: 6)                @default(now()) @map("created_at")
+  updatedAt      DateTime(precision: 6)                @default(now()) @map("updated_at")
+  inventoryUnits InventoryUnits[]
+  stockLedgers   StockLedger[]
+  company        Companies                             @relation(fields: [companyId], references: [id], onDelete: Cascade, map: "locations_company_id_fkey", index: "uq_locations_company_site_code")
+  site           Sites                                 @relation(fields: [siteId], references: [id], onDelete: Cascade, map: "locations_site_id_fkey", index: false)
+
+  @@unique([companyId, siteId, code], map: "uq_locations_company_site_code")
+  @@index([companyId, siteId, isActive], map: "idx_locations_company_site_active")
+  @@check(expression: sql`((location_type)::text = ANY ((ARRAY['MAIN_FLOOR'::character varying, 'BACKROOM'::character varying, 'QUARANTINE'::character varying, 'STORAGE'::character varying, 'DISPLAY'::character varying, 'SERVICE_BAY'::character varying])::text[]))`, map: "locations_location_type_check")
+  @@map("locations")
+}
+
+model InventoryUnits {
+  id                   Uuid                                  @id(map: "inventory_units_pkey") @default(sql`gen_random_uuid()`)
+  companyId            Uuid                                  @map("company_id")
+  productId            Uuid                                  @map("product_id")
+  siteId               Uuid?                                 @map("site_id")
+  imeiPrimary          String(storage: varchar, length: 32)? @map("imei_primary")
+  imeiSecondary        String(storage: varchar, length: 32)? @map("imei_secondary")
+  serialNumber         String(storage: varchar, length: 80)? @map("serial_number")
+  status               String(storage: varchar, length: 24)
+  needsCorrection      Boolean                               @default(false) @map("needs_correction")
+  correctionReason     String?                               @map("correction_reason")
+  originalPurchaseDate Date?                                 @map("original_purchase_date")
+  billNumber           String(storage: varchar, length: 80)? @map("bill_number")
+  createdAt            DateTime(precision: 6)                @default(now()) @map("created_at")
+  updatedAt            DateTime(precision: 6)                @default(now()) @map("updated_at")
+  locationId           Uuid?                                 @map("location_id")
+  stockLedgers         StockLedger[]
+  transferItems        TransferItems[]
+  unitHistories        UnitHistory[]
+  company              Companies                             @relation(fields: [companyId], references: [id], map: "inventory_units_company_id_fkey", index: "idx_units_company_site_status")
+  location             Locations?                            @relation(fields: [locationId], references: [id], onDelete: SetNull, map: "inventory_units_location_id_fkey", index: false)
+  product              Products                              @relation(fields: [productId], references: [id], map: "inventory_units_product_id_fkey", index: false)
+  site                 Sites?                                @relation(fields: [siteId], references: [id], map: "inventory_units_site_id_fkey", index: false)
+
+  @@index([companyId, siteId, locationId], map: "idx_units_company_site_location", where: sql`(location_id IS NOT NULL)`)
+  @@index([companyId, siteId, status], map: "idx_units_company_site_status")
+  @@index(expression: sql`company_id, "right"(imei_primary::text, 5)`, map: "idx_units_last5_imei1", where: sql`(imei_primary IS NOT NULL)`)
+  @@index(expression: sql`company_id, "right"(imei_secondary::text, 5)`, map: "idx_units_last5_imei2", where: sql`(imei_secondary IS NOT NULL)`)
+  @@index(expression: sql`company_id, "right"(serial_number::text, 5)`, map: "idx_units_last5_serial", where: sql`(serial_number IS NOT NULL)`)
+  @@index([companyId, imeiPrimary], map: "uq_units_company_imei_primary", where: sql`(imei_primary IS NOT NULL)`, unique: true)
+  @@index([companyId, imeiSecondary], map: "uq_units_company_imei_secondary", where: sql`(imei_secondary IS NOT NULL)`, unique: true)
+  @@index([companyId, serialNumber], map: "uq_units_company_serial", where: sql`(serial_number IS NOT NULL)`, unique: true)
+  @@check(expression: sql`((imei_primary IS NOT NULL) OR (imei_secondary IS NOT NULL) OR (serial_number IS NOT NULL))`, map: "inventory_units_check")
+  @@check(expression: sql`((((status)::text = 'IN_TRANSIT'::text) AND (site_id IS NULL)) OR ((status)::text <> 'IN_TRANSIT'::text))`, map: "inventory_units_check1")
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['SEALED'::character varying, 'OPEN_BOX'::character varying, 'DEMO'::character varying, 'IN_TRANSIT'::character varying, 'FAULTY'::character varying, 'AT_SERVICE_CENTRE'::character varying, 'RETURNED_TO_BRAND'::character varying, 'SOLD'::character varying])::text[]))`, map: "inventory_units_status_check")
+  @@map("inventory_units")
+}
+
+model ItemVariants {
+  id              Uuid                                  @id(map: "item_variants_pkey") @default(sql`gen_random_uuid()`)
+  companyId       Uuid                                  @map("company_id")
+  productId       Uuid                                  @map("product_id")
+  itemCode        String(storage: varchar, length: 80)  @map("item_code")
+  sku             String(storage: varchar, length: 80)
+  variantName     String(storage: varchar, length: 160) @map("variant_name")
+  color           String(storage: varchar, length: 64)?
+  storageCapacity String(storage: varchar, length: 64)? @map("storage_capacity")
+  attributes      Json(storage: jsonb)                  @default(json`{}`)
+  mrp             Decimal(precision: 12, scale: 2)?
+  isSerialized    Boolean                               @default(true) @map("is_serialized")
+  isActive        Boolean                               @default(true) @map("is_active")
+  createdAt       DateTime(precision: 6)                @default(now()) @map("created_at")
+  updatedAt       DateTime(precision: 6)                @default(now()) @map("updated_at")
+  company         Companies                             @relation(fields: [companyId], references: [id], onDelete: Cascade, map: "item_variants_company_id_fkey", index: "uq_item_variants_company_item_code")
+  product         Products                              @relation(fields: [productId], references: [id], onDelete: Cascade, map: "item_variants_product_id_fkey", index: false)
+
+  @@unique([companyId, itemCode], map: "uq_item_variants_company_item_code")
+  @@unique([companyId, sku], map: "uq_item_variants_company_sku")
+  @@index([companyId, productId, isActive], map: "idx_item_variants_company_product")
+  @@check(expression: sql`((mrp IS NULL) OR (mrp >= (0)::numeric))`, map: "item_variants_mrp_check")
+  @@map("item_variants")
+}
+
+model PurchaseOrders {
+  id           Uuid                                  @id(map: "purchase_orders_pkey") @default(sql`gen_random_uuid()`)
+  companyId    Uuid                                  @map("company_id")
+  siteId       Uuid                                  @map("site_id")
+  poNumber     String(storage: varchar, length: 80)  @map("po_number")
+  supplierName String(storage: varchar, length: 160) @map("supplier_name")
+  status       String(storage: varchar, length: 24)  @default("OPEN")
+  createdAt    DateTime(precision: 6)                @default(now()) @map("created_at")
+  poLines      PoLines[]
+  company      Companies                             @relation(fields: [companyId], references: [id], map: "purchase_orders_company_id_fkey", index: "purchase_orders_company_id_po_number_key")
+  site         Sites                                 @relation(fields: [siteId], references: [id], map: "purchase_orders_site_id_fkey", index: false)
+
+  @@unique([companyId, poNumber], map: "purchase_orders_company_id_po_number_key")
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['OPEN'::character varying, 'PARTIAL'::character varying, 'CLOSED'::character varying])::text[]))`, map: "purchase_orders_status_check")
+  @@map("purchase_orders")
+}
+
+model PoLines {
+  id          Uuid           @id(map: "po_lines_pkey") @default(sql`gen_random_uuid()`)
+  poId        Uuid           @map("po_id")
+  productId   Uuid           @map("product_id")
+  orderedQty  Int            @map("ordered_qty")
+  receivedQty Int            @default(0) @map("received_qty")
+  po          PurchaseOrders @relation(fields: [poId], references: [id], map: "po_lines_po_id_fkey", index: "po_lines_po_id_product_id_key")
+  product     Products       @relation(fields: [productId], references: [id], map: "po_lines_product_id_fkey", index: false)
+
+  @@unique([poId, productId], map: "po_lines_po_id_product_id_key")
+  @@check(expression: sql`((received_qty >= 0) AND (received_qty <= ordered_qty))`, map: "po_lines_check")
+  @@check(expression: sql`(ordered_qty > 0)`, map: "po_lines_ordered_qty_check")
+  @@map("po_lines")
+}
+
+model StaffRoles {
+  id                   Uuid                                  @id(map: "staff_roles_pkey") @default(sql`gen_random_uuid()`)
+  companyId            Uuid                                  @map("company_id")
+  code                 String(storage: varchar, length: 32)
+  name                 String(storage: varchar, length: 100)
+  description          String?
+  isSystem             Boolean                               @default(true) @map("is_system")
+  isActive             Boolean                               @default(true) @map("is_active")
+  createdAt            DateTime(precision: 6)                @default(now()) @map("created_at")
+  staffRoleAssignments StaffRoleAssignments[]
+  company              Companies                             @relation(fields: [companyId], references: [id], onDelete: Cascade, map: "staff_roles_company_id_fkey", index: "uq_staff_roles_company_code")
+
+  @@unique([companyId, code], map: "uq_staff_roles_company_code")
+  @@check(expression: sql`((code)::text = ANY ((ARRAY['ADMINISTRATOR'::character varying, 'CENTRAL_STORE'::character varying, 'STORE_MANAGER'::character varying, 'STORE_STAFF'::character varying, 'SERVICE_ADMIN'::character varying, 'SERVICE_RETURNS'::character varying, 'VIEWER'::character varying])::text[]))`, map: "staff_roles_code_check")
+  @@map("staff_roles")
+}
+
+model StaffRoleAssignments {
+  id          Uuid                   @id(map: "staff_role_assignments_pkey") @default(sql`gen_random_uuid()`)
+  companyId   Uuid                   @map("company_id")
+  userId      Uuid                   @map("user_id")
+  staffRoleId Uuid                   @map("staff_role_id")
+  siteId      Uuid?                  @map("site_id")
+  assignedBy  Uuid?                  @map("assigned_by")
+  createdAt   DateTime(precision: 6) @default(now()) @map("created_at")
+  users       Users?                 @relation(name: "staff_role_assignments_assigned_by_fkey", fields: [assignedBy], references: [id], onDelete: SetNull, map: "staff_role_assignments_assigned_by_fkey", index: false)
+  company     Companies              @relation(fields: [companyId], references: [id], onDelete: Cascade, map: "staff_role_assignments_company_id_fkey", index: "idx_staff_role_assignments_user")
+  site        Sites?                 @relation(fields: [siteId], references: [id], onDelete: Cascade, map: "staff_role_assignments_site_id_fkey", index: false)
+  staffRole   StaffRoles             @relation(fields: [staffRoleId], references: [id], onDelete: Cascade, map: "staff_role_assignments_staff_role_id_fkey", index: false)
+  user        Users                  @relation(name: "staff_role_assignments_user_id_fkey", fields: [userId], references: [id], onDelete: Cascade, map: "staff_role_assignments_user_id_fkey", index: false)
+
+  @@index([companyId, userId], map: "idx_staff_role_assignments_user")
+  @@index([companyId, userId, staffRoleId], map: "uq_staff_role_assignments_company_wide", where: sql`(site_id IS NULL)`, unique: true)
+  @@index([companyId, userId, staffRoleId, siteId], map: "uq_staff_role_assignments_site", where: sql`(site_id IS NOT NULL)`, unique: true)
+  @@map("staff_role_assignments")
+}
+
+model StockLedger {
+  id             Uuid                                   @id(map: "stock_ledger_pkey") @default(sql`gen_random_uuid()`)
+  companyId      Uuid                                   @map("company_id")
+  productId      Uuid                                   @map("product_id")
+  siteId         Uuid                                   @map("site_id")
+  unitId         Uuid?                                  @map("unit_id")
+  txnType        String(storage: varchar, length: 32)   @map("txn_type")
+  quantityDelta  Int                                    @map("quantity_delta")
+  runningBalance Int                                    @map("running_balance")
+  reasonCode     String(storage: varchar, length: 40)?  @map("reason_code")
+  notes          String?
+  referenceNo    String(storage: varchar, length: 100)? @map("reference_no")
+  actorUserId    Uuid?                                  @map("actor_user_id")
+  createdAt      DateTime(precision: 6)                 @default(now()) @map("created_at")
+  locationId     Uuid?                                  @map("location_id")
+  actorUser      Users?                                 @relation(fields: [actorUserId], references: [id], map: "stock_ledger_actor_user_id_fkey", index: false)
+  company        Companies                              @relation(fields: [companyId], references: [id], map: "stock_ledger_company_id_fkey", index: "idx_ledger_product_site_time")
+  location       Locations?                             @relation(fields: [locationId], references: [id], onDelete: SetNull, map: "stock_ledger_location_id_fkey", index: false)
+  product        Products                               @relation(fields: [productId], references: [id], map: "stock_ledger_product_id_fkey", index: false)
+  site           Sites                                  @relation(fields: [siteId], references: [id], map: "stock_ledger_site_id_fkey", index: false)
+  unit           InventoryUnits?                        @relation(fields: [unitId], references: [id], map: "stock_ledger_unit_id_fkey", index: false)
+
+  @@index([companyId, productId, siteId, createdAt], map: "idx_ledger_product_site_time")
+  @@check(expression: sql`(quantity_delta <> 0)`, map: "stock_ledger_quantity_delta_check")
+  @@check(expression: sql`(running_balance >= 0)`, map: "stock_ledger_running_balance_check")
+  @@check(expression: sql`((txn_type)::text = ANY ((ARRAY['RECEIPT'::character varying, 'TRANSFER_OUT'::character varying, 'TRANSFER_IN'::character varying, 'SALE'::character varying, 'DEMO_OUT'::character varying, 'DEMO_RETURN'::character varying, 'DEMO_TO_OPEN_BOX'::character varying, 'FAULTY_OUT'::character varying, 'REPLACEMENT_IN'::character varying, 'COUNT_ADJUSTMENT'::character varying, 'REVERSAL'::character varying, 'OPENING_LOAD'::character varying])::text[]))`, map: "stock_ledger_txn_type_check")
+  @@map("stock_ledger")
+}
+
+model Transfers {
+  id            Uuid                                   @id(map: "transfers_pkey") @default(sql`gen_random_uuid()`)
+  companyId     Uuid                                   @map("company_id")
+  transferNo    String(storage: varchar, length: 80)   @map("transfer_no")
+  fromSiteId    Uuid                                   @map("from_site_id")
+  toSiteId      Uuid                                   @map("to_site_id")
+  vehicleRef    String(storage: varchar, length: 100)? @map("vehicle_ref")
+  status        String(storage: varchar, length: 28)   @default("IN_TRANSIT")
+  managerNote   String?                                @map("manager_note")
+  dispatchedBy  Uuid?                                  @map("dispatched_by")
+  dispatchedAt  DateTime(precision: 6)                 @default(now()) @map("dispatched_at")
+  receivedBy    Uuid?                                  @map("received_by")
+  receivedAt    DateTime(precision: 6)?                @map("received_at")
+  transferItems TransferItems[]
+  company       Companies                              @relation(fields: [companyId], references: [id], map: "transfers_company_id_fkey", index: "transfers_company_id_transfer_no_key")
+  users         Users?                                 @relation(name: "transfers_dispatched_by_fkey", fields: [dispatchedBy], references: [id], map: "transfers_dispatched_by_fkey", index: false)
+  fromSite      Sites                                  @relation(name: "transfers_from_site_id_fkey", fields: [fromSiteId], references: [id], map: "transfers_from_site_id_fkey", index: false)
+  usersUsers    Users?                                 @relation(name: "transfers_received_by_fkey", fields: [receivedBy], references: [id], map: "transfers_received_by_fkey", index: false)
+  toSite        Sites                                  @relation(name: "transfers_to_site_id_fkey", fields: [toSiteId], references: [id], map: "transfers_to_site_id_fkey", index: false)
+
+  @@unique([companyId, transferNo], map: "transfers_company_id_transfer_no_key")
+  @@check(expression: sql`(from_site_id <> to_site_id)`, map: "transfers_check")
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['IN_TRANSIT'::character varying, 'RECEIVED'::character varying, 'PARTIAL_DISCREPANCY'::character varying])::text[]))`, map: "transfers_status_check")
+  @@map("transfers")
+}
+
+model TransferItems {
+  id              Uuid            @id(map: "transfer_items_pkey") @default(sql`gen_random_uuid()`)
+  transferId      Uuid            @map("transfer_id")
+  productId       Uuid            @map("product_id")
+  unitId          Uuid?           @map("unit_id")
+  dispatchedQty   Int             @map("dispatched_qty")
+  receivedQty     Int?            @map("received_qty")
+  discrepancyNote String?         @map("discrepancy_note")
+  product         Products        @relation(fields: [productId], references: [id], map: "transfer_items_product_id_fkey", index: false)
+  transfer        Transfers       @relation(fields: [transferId], references: [id], map: "transfer_items_transfer_id_fkey", index: false)
+  unit            InventoryUnits? @relation(fields: [unitId], references: [id], map: "transfer_items_unit_id_fkey", index: false)
+
+  @@check(expression: sql`(dispatched_qty > 0)`, map: "transfer_items_dispatched_qty_check")
+  @@check(expression: sql`((received_qty IS NULL) OR (received_qty >= 0))`, map: "transfer_items_received_qty_check")
+  @@map("transfer_items")
+}
+
+model UnitHistory {
+  id          Uuid                                  @id(map: "unit_history_pkey") @default(sql`gen_random_uuid()`)
+  companyId   Uuid                                  @map("company_id")
+  unitId      Uuid                                  @map("unit_id")
+  fromStatus  String(storage: varchar, length: 24)? @map("from_status")
+  toStatus    String(storage: varchar, length: 24)  @map("to_status")
+  fromSiteId  Uuid?                                 @map("from_site_id")
+  toSiteId    Uuid?                                 @map("to_site_id")
+  reason      String?
+  metadata    Json(storage: jsonb)                  @default(json`{}`)
+  actorUserId Uuid?                                 @map("actor_user_id")
+  createdAt   DateTime(precision: 6)                @default(now()) @map("created_at")
+  actorUser   Users?                                @relation(fields: [actorUserId], references: [id], map: "unit_history_actor_user_id_fkey", index: false)
+  company     Companies                             @relation(fields: [companyId], references: [id], map: "unit_history_company_id_fkey", index: false)
+  fromSite    Sites?                                @relation(name: "unit_history_from_site_id_fkey", fields: [fromSiteId], references: [id], map: "unit_history_from_site_id_fkey", index: false)
+  toSite      Sites?                                @relation(name: "unit_history_to_site_id_fkey", fields: [toSiteId], references: [id], map: "unit_history_to_site_id_fkey", index: false)
+  unit        InventoryUnits                        @relation(fields: [unitId], references: [id], map: "unit_history_unit_id_fkey", index: "idx_unit_history_unit_time")
+
+  @@index([unitId, createdAt], map: "idx_unit_history_unit_time")
+  @@map("unit_history")
+}
+
+model UserSites {
+  userId    Uuid                   @map("user_id")
+  siteId    Uuid                   @map("site_id")
+  createdAt DateTime(precision: 6) @default(now()) @map("created_at")
+  site      Sites                  @relation(fields: [siteId], references: [id], map: "user_sites_site_id_fkey", index: false)
+  user      Users                  @relation(fields: [userId], references: [id], map: "user_sites_user_id_fkey", index: "user_sites_pkey")
+
+  @@id([userId, siteId], map: "user_sites_pkey")
+  @@map("user_sites")
+}
+
+extension pgcrypto {
+}

@@ -53,6 +53,14 @@ interface ReceiptResponse {
   reconciliation?: Reconciliation | null
 }
 
+interface CommittedReceiptItem {
+  id: string
+  poNumber: string
+  supplierName: string
+  count: number
+  time: string
+}
+
 const EMPTY_UNIT: UnitDraft = {
   imeiPrimary: '',
   imeiSecondary: '',
@@ -106,6 +114,8 @@ function getErrorMessage(error: unknown): string {
 export default function ReceiptsPage() {
   const { user } = useAuth()
   const scannerInputRef = useRef<HTMLInputElement | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([])
   const [selectedPoId, setSelectedPoId] = useState('')
   const [selectedProductId, setSelectedProductId] = useState('')
@@ -120,8 +130,31 @@ export default function ReceiptsPage() {
   const [receiptResult, setReceiptResult] = useState<ReceiptResponse | null>(
     null,
   )
+  const [recentReceipts, setRecentReceipts] = useState<CommittedReceiptItem[]>(
+    [],
+  )
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [toastMessage, setToastMessage] = useState('')
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message)
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage('')
+      toastTimerRef.current = null
+    }, 2600)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
 
   const selectedPo = purchaseOrders.find((po) => po.id === selectedPoId)
   const selectedLine = selectedPo?.lines.find(
@@ -149,6 +182,12 @@ export default function ReceiptsPage() {
       .then((items) => {
         if (!active) return
         setPurchaseOrders(items)
+        if (items[0]) {
+          setSelectedPoId(items[0].id)
+          if (items[0].lines[0]) {
+            setSelectedProductId(items[0].lines[0].productId)
+          }
+        }
         setLoadError('')
       })
       .catch((error: unknown) => {
@@ -205,7 +244,8 @@ export default function ReceiptsPage() {
 
   function handlePoChange(poId: string) {
     setSelectedPoId(poId)
-    setSelectedProductId('')
+    const nextPo = purchaseOrders.find((po) => po.id === poId)
+    setSelectedProductId(nextPo?.lines[0]?.productId ?? '')
     setQuantity('1')
     resetLineBatch()
   }
@@ -213,7 +253,9 @@ export default function ReceiptsPage() {
   function handleProductChange(productId: string) {
     const line = selectedPo?.lines.find((item) => item.productId === productId)
     setSelectedProductId(productId)
-    setQuantity(line ? String(Math.min(1, line.orderedQty - line.receivedQty)) : '1')
+    setQuantity(
+      line ? String(Math.min(1, line.orderedQty - line.receivedQty)) : '1',
+    )
     resetLineBatch()
   }
 
@@ -233,31 +275,43 @@ export default function ReceiptsPage() {
 
     const nextUnits = [...units, ...identifiers.map(makeUnitDraft)]
     setUnits(nextUnits)
-    setQuantity((current) =>
-      String(Math.max(Number(current) || 0, nextUnits.length)),
-    )
+    setQuantity(String(nextUnits.length))
     setUnitError('')
+    showToast(`Added ${identifiers.length} unit${identifiers.length === 1 ? '' : 's'} to receipt`)
     return true
+  }
+
+  function handleScannerSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (addIdentifiers(scannerValue)) {
+      setScannerValue('')
+      scannerInputRef.current?.focus()
+    }
   }
 
   function handleScannerKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== 'Enter') return
     event.preventDefault()
-    if (addIdentifiers(scannerValue)) setScannerValue('')
-  }
-
-  function updateUnit(index: number, field: keyof UnitDraft, value: string) {
-    setUnits((current) =>
-      current.map((unit, unitIndex) =>
-        unitIndex === index ? { ...unit, [field]: value } : unit,
-      ),
-    )
+    if (addIdentifiers(scannerValue)) {
+      setScannerValue('')
+    }
   }
 
   function removeUnit(index: number) {
-    setUnits((current) => current.filter((_, unitIndex) => unitIndex !== index))
+    const nextUnits = units.filter((_, unitIndex) => unitIndex !== index)
+    setUnits(nextUnits)
+    if (selectedLine?.isSerialized) {
+      setQuantity(String(Math.max(1, nextUnits.length)))
+    }
     setUnitError('')
+    showToast('Removed unit from draft receipt')
   }
+
+  const effectiveDelta = selectedLine?.isSerialized
+    ? units.length
+    : Number.isInteger(parsedQuantity) && parsedQuantity > 0
+      ? parsedQuantity
+      : 0
 
   const quantityIsValid =
     Number.isInteger(parsedQuantity) &&
@@ -265,21 +319,22 @@ export default function ReceiptsPage() {
     parsedQuantity <= remainingQty
   const unitsAreValid =
     !selectedLine?.isSerialized ||
-    (units.length === parsedQuantity &&
+    (units.length > 0 &&
+      units.length <= remainingQty &&
       units.every(
         (unit) => unit.imeiPrimary.trim() || unit.serialNumber.trim(),
       ))
   const canSubmit =
     Boolean(selectedPo && selectedLine) &&
-    quantityIsValid &&
-    unitsAreValid &&
+    (selectedLine?.isSerialized ? unitsAreValid : quantityIsValid) &&
     !isSubmitting
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function handleCommitReceipt() {
     setReceiptError('')
     setReceiptResult(null)
     if (!selectedPo || !selectedLine || !canSubmit) return
+
+    const qtyToSend = selectedLine.isSerialized ? units.length : parsedQuantity
 
     setIsSubmitting(true)
     try {
@@ -288,7 +343,7 @@ export default function ReceiptsPage() {
         body: JSON.stringify({
           poId: selectedPo.id,
           productId: selectedLine.productId,
-          quantity: parsedQuantity,
+          quantity: qtyToSend,
           units: selectedLine.isSerialized
             ? units.map((unit) => ({
                 ...(unit.imeiPrimary.trim()
@@ -307,17 +362,34 @@ export default function ReceiptsPage() {
       })
 
       setReceiptResult(result)
+      setRecentReceipts((prev) => [
+        {
+          id: `${selectedPo.id}-${Date.now()}`,
+          poNumber: selectedPo.poNumber,
+          supplierName: selectedPo.supplierName,
+          count: result.receivedQty,
+          time: 'Just now',
+        },
+        ...prev,
+      ])
       setUnits([])
       setScannerValue('')
       setBulkValue('')
-      setDistributorValue('')
-      setQuantity('1')
-      setSelectedProductId('')
-      setUnitError('')
+      showToast(
+        `Committed ${selectedPo.poNumber} (+${result.receivedQty} units posted)`,
+      )
 
-      const refreshedOrders = await loadPurchaseOrders()
-      if (refreshedOrders && !refreshedOrders.some((po) => po.id === selectedPo.id)) {
+      const updatedOrders = await loadPurchaseOrders()
+      const refreshedPo = updatedOrders?.find((po) => po.id === selectedPo.id)
+      if (!refreshedPo) {
         setSelectedPoId('')
+        setSelectedProductId('')
+      } else if (
+        !refreshedPo.lines.some(
+          (line) => line.productId === selectedLine.productId,
+        )
+      ) {
+        setSelectedProductId(refreshedPo.lines[0]?.productId ?? '')
       }
     } catch (error) {
       setReceiptError(getErrorMessage(error))
@@ -327,352 +399,505 @@ export default function ReceiptsPage() {
   }
 
   return (
-    <section className="receipts-page">
-      <header className="receipts-heading">
+    <section className="rc-page">
+      {/* Page Title Header */}
+      <header className="rc-header">
         <div>
-          <p className="eyebrow">Receiving</p>
-          <h1>Receiving &amp; PO Workbench</h1>
-          <p className="receipts-subtitle">
-            {user?.companyCode} · Record incoming purchase order stock
+          <h1 className="rc-title">PO &amp; Supplier Receiving</h1>
+          <p className="rc-subtitle">
+            {user?.companyCode} · Scan incoming serialized stock against
+            purchase orders and post directly to the Central Store ledger.
           </p>
         </div>
-        <span className="workbench-tag">Purchase orders</span>
+
+        <span className="rc-badge-warning">
+          <span aria-hidden="true" className="rc-badge-dot" />
+          <span>
+            {selectedPo
+              ? `${selectedPo.poNumber} • ${selectedPo.status}`
+              : 'NO PO SELECTED'}
+          </span>
+        </span>
       </header>
 
       {loadError && (
-        <div className="receipt-banner error" role="alert">
-          Could not load purchase orders: {loadError}
-          <button type="button" onClick={() => void loadPurchaseOrders()}>
+        <div className="rc-alert rc-alert--error" role="alert">
+          <span>Could not load purchase orders: {loadError}</span>
+          <button
+            className="rc-btn-secondary"
+            onClick={() => void loadPurchaseOrders()}
+            type="button"
+          >
             Retry
           </button>
         </div>
       )}
+
       {receiptError && (
-        <div className="receipt-banner error" role="alert">
+        <div className="rc-alert rc-alert--error" role="alert">
           {receiptError}
         </div>
       )}
+
       {receiptResult && (
-        <div className="receipt-banner success" role="status">
-          Received {receiptResult.receivedQty} unit
-          {receiptResult.receivedQty === 1 ? '' : 's'} successfully. Total
-          received on this PO line: {receiptResult.totalReceivedQty}.
+        <div className="rc-alert rc-alert--success" role="status">
+          <span>
+            Receipt committed: <strong>+{receiptResult.receivedQty}</strong>{' '}
+            units posted (Total received: {receiptResult.totalReceivedQty}).
+          </span>
+          {receiptResult.reconciliation && (
+            <span className="rc-mono">
+              Missing: {receiptResult.reconciliation.missingFromScan.length} ·
+              Extra: {receiptResult.reconciliation.extraInScan.length}
+            </span>
+          )}
         </div>
       )}
-      {receiptResult?.reconciliation && (
-        <section className="reconciliation-panel" aria-live="polite">
-          <div className="reconciliation-heading">
-            <h2>Distributor list reconciliation</h2>
-            <span>
-              {receiptResult.reconciliation.missingFromScan.length === 0 &&
-              receiptResult.reconciliation.extraInScan.length === 0
-                ? 'All identifiers matched'
-                : 'Review differences'}
-            </span>
-          </div>
-          <div className="reconciliation-columns">
-            <div>
-              <strong>
-                Missing from scan (
-                {receiptResult.reconciliation.missingFromScan.length})
-              </strong>
-              <p>
-                {receiptResult.reconciliation.missingFromScan.join(', ') || 'None'}
-              </p>
-            </div>
-            <div>
-              <strong>
-                Extra in scan ({receiptResult.reconciliation.extraInScan.length})
-              </strong>
-              <p>
-                {receiptResult.reconciliation.extraInScan.join(', ') || 'None'}
-              </p>
-            </div>
-          </div>
-        </section>
-      )}
 
-      <form className="receipt-workbench" onSubmit={handleSubmit}>
-        <section className="receipt-panel order-panel">
-          <div className="panel-title-row">
-            <div>
-              <p className="step-label">Step 1</p>
-              <h2>Select purchase order and line</h2>
-            </div>
-            {selectedPo && (
-              <span className={`po-status ${selectedPo.status.toLowerCase()}`}>
-                {selectedPo.status}
+      {/* 60/40 Two-Column Split */}
+      <div className="rc-split-grid">
+        {/* Left Column (60%): New Goods Receipt Card */}
+        <section aria-label="New Goods Receipt" className="rc-card">
+          <header className="rc-card-header">
+            <div className="rc-card-title-row">
+              <span aria-hidden="true" className="rc-icon-primary">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+                  <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+                </svg>
               </span>
-            )}
-          </div>
+              <h2 className="rc-card-title">New Goods Receipt</h2>
+            </div>
+            <span className="rc-mono rc-card-sub">
+              {selectedPo ? `${selectedPo.siteCode} · ${selectedPo.poNumber}` : 'Select PO'}
+            </span>
+          </header>
 
-          <div className="selection-grid">
-            <label className="field">
-              <span>Open / partial purchase order</span>
+          {/* 4-Field Receipt Metadata Grid */}
+          <div className="rc-meta-grid">
+            <label className="rc-field">
+              <span className="rc-label">Purchase Order</span>
               <select
-                disabled={isLoading || purchaseOrders.length === 0 || isSubmitting}
-                onChange={(event) => handlePoChange(event.target.value)}
+                className="rc-select"
+                disabled={isLoading}
+                onChange={(e) => handlePoChange(e.target.value)}
                 value={selectedPoId}
               >
-                <option value="">
-                  {isLoading ? 'Loading purchase orders…' : 'Select a PO'}
-                </option>
+                <option value="">Select open PO…</option>
                 {purchaseOrders.map((po) => (
                   <option key={po.id} value={po.id}>
-                    {po.poNumber} · {po.supplierName} · {po.siteCode}
+                    {po.poNumber} · {po.supplierName} ({po.status})
                   </option>
                 ))}
               </select>
             </label>
 
-            <label className="field">
-              <span>PO line product</span>
+            <label className="rc-field">
+              <span className="rc-label">PO Line / Product</span>
               <select
-                disabled={!selectedPo || isSubmitting}
-                onChange={(event) => handleProductChange(event.target.value)}
+                className="rc-select"
+                disabled={!selectedPo}
+                onChange={(e) => handleProductChange(e.target.value)}
                 value={selectedProductId}
               >
-                <option value="">Select a product line</option>
+                <option value="">Select line…</option>
                 {selectedPo?.lines.map((line) => (
                   <option key={line.productId} value={line.productId}>
-                    {line.sku} · {line.brand} {line.modelName}
+                    {line.sku} · {line.brand} {line.modelName} (
+                    {line.receivedQty}/{line.orderedQty})
                   </option>
                 ))}
               </select>
+            </label>
+
+            <label className="rc-field">
+              <span className="rc-label">Destination Site</span>
+              <input
+                className="rc-input"
+                readOnly
+                type="text"
+                value={
+                  selectedPo
+                    ? `${selectedPo.siteName} [${selectedPo.siteCode}]`
+                    : '—'
+                }
+              />
+            </label>
+
+            <label className="rc-field">
+              <span className="rc-label">
+                {selectedLine?.isSerialized
+                  ? 'Supplier'
+                  : `Quantity (Max ${remainingQty})`}
+              </span>
+              {selectedLine?.isSerialized ? (
+                <input
+                  className="rc-input"
+                  readOnly
+                  type="text"
+                  value={selectedPo?.supplierName ?? '—'}
+                />
+              ) : (
+                <input
+                  className="rc-input rc-input--mono"
+                  disabled={!selectedLine}
+                  max={remainingQty}
+                  min={1}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  type="number"
+                  value={quantity}
+                />
+              )}
             </label>
           </div>
 
-          {selectedPo && (
-            <p className="po-context">
-              Supplier <strong>{selectedPo.supplierName}</strong>
-              <span aria-hidden="true">·</span>
-              Destination <strong>{selectedPo.siteCode} — {selectedPo.siteName}</strong>
-            </p>
+          {/* High-Focus Barcode Scanner Input */}
+          {selectedLine?.isSerialized && (
+            <form className="rc-scan-bar" onSubmit={handleScannerSubmit}>
+              <label
+                className="rc-scan-input-wrap"
+                htmlFor="receive-scan-input"
+              >
+                <span className="sr-only">
+                  Scan IMEI or Barcode to Receive
+                </span>
+                <span aria-hidden="true" className="rc-scan-icon">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                    <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                    <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                    <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                    <rect width="5" height="5" x="7" y="7" rx="1" />
+                    <rect width="5" height="5" x="12" y="12" rx="1" />
+                  </svg>
+                </span>
+                <input
+                  autoFocus
+                  className="rc-scan-input"
+                  id="receive-scan-input"
+                  onChange={(e) => setScannerValue(e.target.value)}
+                  onKeyDown={handleScannerKeyDown}
+                  placeholder={`Scan IMEI / Barcode to Receive (remaining: ${remainingQty})...`}
+                  ref={scannerInputRef}
+                  type="text"
+                  value={scannerValue}
+                />
+              </label>
+              <button className="rc-btn-secondary" type="submit">
+                + Add Unit
+              </button>
+            </form>
           )}
 
-          {selectedLine && (
-            <div className="line-summary">
-              <div>
-                <span>Ordered</span>
-                <strong>{selectedLine.orderedQty}</strong>
-              </div>
-              <div>
-                <span>Already received</span>
-                <strong>{selectedLine.receivedQty}</strong>
-              </div>
-              <div className="remaining">
-                <span>Remaining</span>
-                <strong>{remainingQty}</strong>
-              </div>
-              <div>
-                <span>Tracking</span>
-                <strong>{selectedLine.isSerialized ? 'Serialized' : 'Quantity'}</strong>
-              </div>
+          {unitError && (
+            <div className="rc-alert rc-alert--error" role="alert">
+              {unitError}
             </div>
+          )}
+
+          {/* Scanned Items Table */}
+          {selectedLine?.isSerialized && (
+            <div className="rc-table-wrap">
+              <table className="rc-table">
+                <thead>
+                  <tr>
+                    <th scope="col">IMEI / Serial</th>
+                    <th scope="col">Product &amp; Variant</th>
+                    <th scope="col">Item Code</th>
+                    <th scope="col">Status</th>
+                    <th className="right" scope="col">
+                      Remove
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {units.length === 0 ? (
+                    <tr>
+                      <td className="rc-empty-cell" colSpan={5}>
+                        No IMEIs scanned yet. Focus the scanner input above to
+                        begin receiving ({remainingQty} remaining on PO line).
+                      </td>
+                    </tr>
+                  ) : (
+                    units.map((unit, idx) => {
+                      const idVal = unit.imeiPrimary || unit.serialNumber
+                      const luhnOk =
+                        !unit.imeiPrimary || isValidImei(unit.imeiPrimary)
+
+                      return (
+                        <tr
+                          className={
+                            idx === units.length - 1
+                              ? 'rc-row-insert'
+                              : undefined
+                          }
+                          key={`${idVal}-${idx}`}
+                        >
+                          <td className="rc-mono">{idVal}</td>
+                          <td>
+                            {selectedLine.brand} {selectedLine.modelName}
+                            {selectedLine.variantSpec
+                              ? ` · ${selectedLine.variantSpec}`
+                              : ''}
+                          </td>
+                          <td className="rc-mono rc-card-sub">
+                            {selectedLine.sku}
+                          </td>
+                          <td>
+                            <span
+                              className={
+                                luhnOk
+                                  ? 'rc-badge-success'
+                                  : 'rc-badge-warning'
+                              }
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="rc-badge-dot"
+                              />
+                              <span>{luhnOk ? 'Valid' : 'Check Digit'}</span>
+                            </span>
+                          </td>
+                          <td className="right">
+                            <button
+                              aria-label={`Remove ${idVal}`}
+                              className="rc-remove-btn"
+                              onClick={() => removeUnit(idx)}
+                              type="button"
+                            >
+                              <svg
+                                aria-hidden="true"
+                                width="16"
+                                height="16"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d="M3 6h18" />
+                                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                              </svg>
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Optional Bulk Paste & Distributor Reconciliation */}
+          {selectedLine?.isSerialized && (
+            <details className="rc-details-toggle">
+              <summary>
+                Bulk Paste IMEIs / Distributor List Reconciliation
+              </summary>
+              <div className="rc-meta-grid" style={{ marginTop: '12px' }}>
+                <label className="rc-field">
+                  <span className="rc-label">
+                    Bulk Paste Serials / IMEIs (newline or comma)
+                  </span>
+                  <textarea
+                    className="rc-textarea rc-textarea--mono"
+                    onChange={(e) => setBulkValue(e.target.value)}
+                    placeholder="Paste IMEI list..."
+                    rows={3}
+                    value={bulkValue}
+                  />
+                  <button
+                    className="rc-btn-secondary"
+                    onClick={() => {
+                      if (addIdentifiers(bulkValue)) setBulkValue('')
+                    }}
+                    type="button"
+                  >
+                    Append Bulk List
+                  </button>
+                </label>
+
+                <label className="rc-field">
+                  <span className="rc-label">
+                    Distributor Manifest List (optional)
+                  </span>
+                  <textarea
+                    className="rc-textarea rc-textarea--mono"
+                    onChange={(e) => setDistributorValue(e.target.value)}
+                    placeholder="Paste supplier manifest IMEIs..."
+                    rows={3}
+                    value={distributorValue}
+                  />
+                  <span className="rc-card-sub">
+                    {distributorList.length} manifest identifiers queued for
+                    reconciliation
+                  </span>
+                </label>
+              </div>
+            </details>
           )}
         </section>
 
-        {selectedLine && (
-          <>
-            <section className="receipt-panel quantity-panel">
-              <div className="panel-title-row">
+        {/* Right Column (40%): Sticky Receipt Summary + Recent Receipts */}
+        <div className="rc-right-col">
+          <aside
+            aria-label="Receipt Summary"
+            className="rc-card rc-summary-card"
+          >
+            <header className="rc-card-header">
+              <h2 className="rc-card-title">Receipt Summary</h2>
+              <span className="rc-mono rc-card-sub">
+                {selectedPo
+                  ? `${selectedPo.siteCode} · ${selectedPo.poNumber}`
+                  : '—'}
+              </span>
+            </header>
+
+            <div className="rc-summary-box">
+              <div className="rc-summary-row">
+                <span className="rc-card-sub">Total Items Scanned</span>
                 <div>
-                  <p className="step-label">Step 2</p>
-                  <h2>Receive quantity</h2>
+                  <span className="rc-kpi-val">{effectiveDelta}</span>{' '}
+                  <span className="rc-card-sub">units</span>
                 </div>
-                <span className="remaining-hint">Up to {remainingQty} remaining</span>
               </div>
-              <div className="quantity-row">
-                <label className="field quantity-field">
-                  <span>Quantity to receive</span>
-                  <input
-                    max={remainingQty}
-                    min={1}
-                    onChange={(event) => setQuantity(event.target.value)}
-                    required
-                    type="number"
-                    value={quantity}
-                  />
-                </label>
-                <p>
-                  This receipt cannot exceed the remaining ordered quantity.
-                </p>
+            </div>
+
+            <div className="rc-summary-box">
+              <div className="rc-summary-row">
+                <span className="rc-label" style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--rc-on-surface-variant)' }}>
+                  Net Ledger Preview
+                </span>
+                <span className="rc-badge-success rc-mono">
+                  +{effectiveDelta} units
+                </span>
               </div>
-              {selectedLine.isSerialized && (
-                <div className="serial-entry">
-                  <div className="serial-entry-heading">
-                    <div>
-                      <p className="step-label">Step 3</p>
-                      <h2>Scan unit identifiers</h2>
+              <div className="rc-summary-row rc-summary-divider">
+                <span className="rc-card-sub">PO Line Received</span>
+                <span className="rc-mono" style={{ fontSize: '12px' }}>
+                  {selectedLine
+                    ? `${selectedLine.receivedQty} → ${selectedLine.receivedQty + effectiveDelta} / ${selectedLine.orderedQty}`
+                    : '—'}
+                </span>
+              </div>
+            </div>
+
+            <button
+              className="rc-btn-primary"
+              disabled={!canSubmit}
+              onClick={() => void handleCommitReceipt()}
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+              <span>
+                {isSubmitting
+                  ? 'Posting Receipt…'
+                  : 'Commit Receipt & Post Ledger'}
+              </span>
+            </button>
+          </aside>
+
+          {/* Recent Receipts List Card */}
+          <section aria-label="Recent Receipts" className="rc-card">
+            <header className="rc-card-header">
+              <h2 className="rc-card-title" style={{ fontSize: '13px' }}>
+                Recent Receipts
+              </h2>
+              <span className="rc-card-sub">Committed GRNs</span>
+            </header>
+
+            {recentReceipts.length === 0 ? (
+              <p className="rc-card-sub" style={{ margin: 0 }}>
+                No receipts committed in this session yet.
+              </p>
+            ) : (
+              <ul className="rc-recent-list">
+                {recentReceipts.map((r) => (
+                  <li className="rc-recent-item" key={r.id}>
+                    <div className="rc-recent-meta">
+                      <div className="rc-recent-codes">
+                        <span className="rc-mono" style={{ fontSize: '12px' }}>
+                          {r.poNumber}
+                        </span>
+                      </div>
+                      <span className="rc-card-sub">
+                        {r.supplierName} •{' '}
+                        <span className="rc-mono">{r.count} units</span> •{' '}
+                        {r.time}
+                      </span>
                     </div>
-                    <span className="unit-count">
-                      {units.length} / {quantityIsValid ? parsedQuantity : '—'} units
-                    </span>
-                  </div>
-                  <label className="field scanner-field">
-                    <span>Scanner / serial entry · press Enter to add</span>
-                    <input
-                      autoComplete="off"
-                      onChange={(event) => setScannerValue(event.target.value)}
-                      onKeyDown={handleScannerKeyDown}
-                      placeholder="Scan IMEI or type a serial number"
-                      ref={scannerInputRef}
-                      value={scannerValue}
-                    />
-                  </label>
-                  <div className="bulk-entry">
-                    <label className="field">
-                      <span>Bulk paste · one identifier per line or comma-separated</span>
-                      <textarea
-                        onChange={(event) => setBulkValue(event.target.value)}
-                        placeholder={'Paste serials or IMEIs here'}
-                        rows={2}
-                        value={bulkValue}
-                      />
-                    </label>
                     <button
-                      className="secondary-button"
+                      className="rc-btn-secondary"
                       onClick={() => {
-                        if (addIdentifiers(bulkValue)) setBulkValue('')
+                        window.print()
+                        showToast(`Queued A4 GRN print for ${r.poNumber}`)
                       }}
                       type="button"
                     >
-                      Add identifiers
+                      Print A4 GRN
                     </button>
-                  </div>
-                  {unitError && (
-                    <p className="inline-error" role="alert">
-                      {unitError}
-                    </p>
-                  )}
-                  {units.length > 0 && (
-                    <div className="unit-list-wrap">
-                      <table className="unit-list">
-                        <thead>
-                          <tr>
-                            <th scope="col">#</th>
-                            <th scope="col">Primary IMEI</th>
-                            <th scope="col">Secondary IMEI</th>
-                            <th scope="col">Serial number</th>
-                            <th scope="col">IMEI check</th>
-                            <th scope="col">
-                              <span className="visually-hidden">Remove</span>
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {units.map((unit, index) => {
-                            const hasPrimaryImei = Boolean(unit.imeiPrimary.trim())
-                            const needsCorrection =
-                              (hasPrimaryImei && !isValidImei(unit.imeiPrimary.trim())) ||
-                              (selectedLine.category === 'MOBILE' && !hasPrimaryImei)
-                            return (
-                              <tr key={`${index}-${unit.imeiPrimary}-${unit.serialNumber}`}>
-                                <td>{index + 1}</td>
-                                <td>
-                                  <input
-                                    aria-label={`Unit ${index + 1} primary IMEI`}
-                                    onChange={(event) =>
-                                      updateUnit(index, 'imeiPrimary', event.target.value)
-                                    }
-                                    value={unit.imeiPrimary}
-                                  />
-                                </td>
-                                <td>
-                                  <input
-                                    aria-label={`Unit ${index + 1} secondary IMEI`}
-                                    onChange={(event) =>
-                                      updateUnit(index, 'imeiSecondary', event.target.value)
-                                    }
-                                    value={unit.imeiSecondary}
-                                  />
-                                </td>
-                                <td>
-                                  <input
-                                    aria-label={`Unit ${index + 1} serial number`}
-                                    onChange={(event) =>
-                                      updateUnit(index, 'serialNumber', event.target.value)
-                                    }
-                                    value={unit.serialNumber}
-                                  />
-                                </td>
-                                <td>
-                                  <span
-                                    className={
-                                      needsCorrection
-                                        ? 'imei-check invalid'
-                                        : hasPrimaryImei
-                                          ? 'imei-check valid'
-                                          : 'imei-check neutral'
-                                    }
-                                  >
-                                    {needsCorrection
-                                      ? 'Needs correction'
-                                      : hasPrimaryImei
-                                        ? 'Valid'
-                                        : 'Serial only'}
-                                  </span>
-                                </td>
-                                <td>
-                                  <button
-                                    aria-label={`Remove unit ${index + 1}`}
-                                    className="remove-unit"
-                                    onClick={() => removeUnit(index)}
-                                    type="button"
-                                  >
-                                    ×
-                                  </button>
-                                </td>
-                              </tr>
-                            )
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                  <p className="helper-text">
-                    The 15-digit Luhn check is a preview only. The server remains
-                    authoritative and will flag invalid IMEIs for correction.
-                  </p>
-                </div>
-              )}
-              {selectedLine.isSerialized && (
-                <div className="distributor-entry">
-                  <label className="field">
-                    <span>Distributor serial / IMEI list (optional)</span>
-                    <textarea
-                      onChange={(event) => setDistributorValue(event.target.value)}
-                      placeholder="Paste the distributor list, separated by commas or new lines"
-                      rows={2}
-                      value={distributorValue}
-                    />
-                  </label>
-                  {distributorList.length > 0 && (
-                    <span className="list-count">
-                      {distributorList.length} identifiers to reconcile
-                    </span>
-                  )}
-                </div>
-              )}
-            </section>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      </div>
 
-            <footer className="receipt-actions">
-              <p>
-                {selectedLine.isSerialized
-                  ? 'Scanned unit count must match the receive quantity.'
-                  : 'Quantity-tracked stock will be added to the destination site.'}
-              </p>
-              <button
-                className="submit-receipt"
-                disabled={!canSubmit}
-                type="submit"
-              >
-                {isSubmitting ? 'Recording receipt…' : 'Record receipt'}
-              </button>
-            </footer>
-          </>
-        )}
-      </form>
+      {toastMessage && (
+        <div aria-live="polite" className="rc-toast" role="status">
+          <span aria-hidden="true" className="rc-toast-icon">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+          </span>
+          <span>{toastMessage}</span>
+        </div>
+      )}
     </section>
   )
 }

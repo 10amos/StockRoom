@@ -4,6 +4,7 @@ import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { isValidImei15 } from '../../utils/imei';
 import { emitStockUpdated } from '../../realtime/socket';
+import { appendMovement } from '../../services/movement-ledger.service';
 
 const router = Router();
 
@@ -170,6 +171,19 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
         [companyId, productId, line.site_id, created.id, runningBalance, line.po_number, userId]
       );
 
+      await appendMovement(client, {
+        companyId,
+        siteId: line.site_id,
+        productId,
+        movementType: 'RECEIPT',
+        stockStatus: 'SEALED',
+        deltaQty: 1,
+        unitId: created.id,
+        actorUserId: userId,
+        referenceType: 'PO_RECEIPT',
+        referenceId: line.po_number,
+      });
+
       await client.query(
         `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, to_site_id, reason, actor_user_id)
          VALUES ($1, $2, NULL, 'SEALED', $3, $4, $5)`,
@@ -186,6 +200,18 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
          ) VALUES ($1, $2, $3, 'RECEIPT', $4, $5, 'PO_RECEIPT', $6, $7)`,
         [companyId, productId, line.site_id, quantity, runningBalance, line.po_number, userId]
       );
+
+      await appendMovement(client, {
+        companyId,
+        siteId: line.site_id,
+        productId,
+        movementType: 'RECEIPT',
+        stockStatus: 'SEALED',
+        deltaQty: quantity,
+        actorUserId: userId,
+        referenceType: 'PO_RECEIPT',
+        referenceId: line.po_number,
+      });
     }
 
     const newReceived = line.received_qty + quantity;

@@ -4,6 +4,7 @@ import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { withRedisLock } from '../../utils/lock';
 import { emitUnitStatusChanged } from '../../realtime/socket';
+import { appendMovement, StockStatus } from '../../services/movement-ledger.service';
 
 const router = Router();
 
@@ -49,7 +50,7 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
   try {
     await client.query('BEGIN');
     const unitRes = await client.query(
-      `SELECT id, site_id, status FROM inventory_units
+      `SELECT id, product_id, site_id, status FROM inventory_units
        WHERE id = $1 AND company_id = $2 FOR UPDATE`,
       [req.params.id, companyId]
     );
@@ -80,6 +81,32 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
        VALUES ($1, $2, $3, 'FAULTY', $4, $4, $5, $6)`,
       [companyId, unit.id, unit.status, unit.site_id, 'Marked faulty for service assessment', userId]
     );
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'FAULTY_MARK',
+      stockStatus: unit.status as StockStatus,
+      deltaQty: -1,
+      unitId: unit.id,
+      actorUserId: userId,
+      referenceType: 'UNIT_LIFECYCLE',
+      referenceId: unit.id,
+      notes: 'Marked faulty for service assessment',
+    });
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'FAULTY_MARK',
+      stockStatus: 'FAULTY',
+      deltaQty: 1,
+      unitId: unit.id,
+      actorUserId: userId,
+      referenceType: 'UNIT_LIFECYCLE',
+      referenceId: unit.id,
+      notes: 'Marked faulty for service assessment',
+    });
     await client.query('COMMIT');
     emitUnitStatusChanged(companyId, {
       unitId: unit.id,
@@ -112,7 +139,7 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
   try {
     await client.query('BEGIN');
     const unitRes = await client.query(
-      `SELECT id, site_id, status FROM inventory_units
+      `SELECT id, product_id, site_id, status FROM inventory_units
        WHERE id = $1 AND company_id = $2 FOR UPDATE`,
       [req.params.id, companyId]
     );
@@ -155,6 +182,19 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
         userId,
       ]
     );
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'SERVICE_OUT',
+      stockStatus: 'FAULTY',
+      deltaQty: -1,
+      unitId: unit.id,
+      actorUserId: userId,
+      referenceType: 'SERVICE_CENTRE',
+      referenceId: parsed.data.jobSheetNumber || unit.id,
+      notes: `Sent to service centre ${parsed.data.serviceCentreName}`,
+    });
     await client.query('COMMIT');
     emitUnitStatusChanged(companyId, {
       unitId: unit.id,
@@ -268,6 +308,19 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
         userId,
       ]
     );
+    await appendMovement(client, {
+      companyId,
+      siteId: returnSiteId,
+      productId: original.product_id,
+      movementType: 'REPLACEMENT_IN',
+      stockStatus: 'SEALED',
+      deltaQty: 1,
+      unitId: replacementUnitId,
+      actorUserId: userId,
+      referenceType: 'BRAND_REPLACEMENT',
+      referenceId: original.id,
+      notes: `Brand replacement for unit ${original.id}`,
+    });
 
     await client.query('COMMIT');
     emitUnitStatusChanged(companyId, {
@@ -328,13 +381,13 @@ router.get('/:id/history', requireAuth, async (req, res) => {
 // POST /api/v1/units/:id/mark-demo (R31: Store Manager marks SEALED -> DEMO)
 router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAGER'), async (req, res) => {
   const { companyId, userId } = req.auth!;
-  const unitId = req.params.id;
+  const unitId = String(req.params.id);
 
   const client = await pgPool.connect();
   try {
     await client.query('BEGIN');
     const uRes = await client.query(
-      'SELECT id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
+      'SELECT id, product_id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
       [unitId, companyId]
     );
     if (uRes.rowCount === 0) {
@@ -360,6 +413,32 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
        VALUES ($1, $2, 'SEALED', 'DEMO', $3, $3, 'Marked as store demo unit', $4)`,
       [companyId, unitId, unit.site_id, userId]
     );
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'DEMO_MARK',
+      stockStatus: 'SEALED',
+      deltaQty: -1,
+      unitId,
+      actorUserId: userId,
+      referenceType: 'UNIT_LIFECYCLE',
+      referenceId: unitId,
+      notes: 'Marked as store demo unit',
+    });
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'DEMO_MARK',
+      stockStatus: 'DEMO',
+      deltaQty: 1,
+      unitId,
+      actorUserId: userId,
+      referenceType: 'UNIT_LIFECYCLE',
+      referenceId: unitId,
+      notes: 'Marked as store demo unit',
+    });
     await client.query('COMMIT');
     emitUnitStatusChanged(companyId, {
       unitId: unit.id,
@@ -386,12 +465,12 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
   }
 
   const { companyId, userId } = req.auth!;
-  const unitId = req.params.id;
+  const unitId = String(req.params.id);
   const client = await pgPool.connect();
   try {
     await client.query('BEGIN');
     const uRes = await client.query(
-      'SELECT id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
+      'SELECT id, product_id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
       [unitId, companyId]
     );
     if (uRes.rowCount === 0) {
@@ -412,6 +491,32 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
        VALUES ($1, $2, 'DEMO', 'OPEN_BOX', $3, $3, $4, $5)`,
       [companyId, unitId, unit.site_id, parsed.data.reason, userId]
     );
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'OPEN_BOX_CONVERT',
+      stockStatus: 'DEMO',
+      deltaQty: -1,
+      unitId,
+      actorUserId: userId,
+      referenceType: 'UNIT_LIFECYCLE',
+      referenceId: unitId,
+      notes: parsed.data.reason,
+    });
+    await appendMovement(client, {
+      companyId,
+      siteId: unit.site_id,
+      productId: unit.product_id,
+      movementType: 'OPEN_BOX_CONVERT',
+      stockStatus: 'OPEN_BOX',
+      deltaQty: 1,
+      unitId,
+      actorUserId: userId,
+      referenceType: 'UNIT_LIFECYCLE',
+      referenceId: unitId,
+      notes: parsed.data.reason,
+    });
     await client.query('COMMIT');
     emitUnitStatusChanged(companyId, {
       unitId: unit.id,
@@ -441,7 +546,7 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
   }
 
   const { companyId, userId } = req.auth!;
-  const unitId = req.params.id;
+  const unitId = String(req.params.id);
   const { billNumber, saleType } = parsed.data;
 
   try {
@@ -494,6 +599,19 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
             userId,
           ]
         );
+        await appendMovement(client, {
+          companyId,
+          siteId: unit.site_id,
+          productId: unit.product_id,
+          movementType: 'SALE',
+          stockStatus: unit.status as StockStatus,
+          deltaQty: -1,
+          unitId,
+          actorUserId: userId,
+          referenceType: 'RETAIL_SALE',
+          referenceId: billNumber,
+          notes: `Sold against retail bill ${billNumber} (${saleType})`,
+        });
 
         await client.query('COMMIT');
         emitUnitStatusChanged(companyId, {

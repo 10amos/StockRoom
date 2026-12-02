@@ -9,6 +9,7 @@ import countRoutes from './counts.routes';
 import unitRoutes from './units.routes';
 import importRoutes from './imports.routes';
 import adminRoutes from './admin.routes';
+import ledgerRoutes from './ledger.routes';
 
 const v1 = Router();
 
@@ -31,5 +32,6 @@ v1.use('/counts', countRoutes);
 v1.use('/units', unitRoutes);
 v1.use('/imports', importRoutes);
 v1.use('/admin', adminRoutes);
+v1.use('/ledger', ledgerRoutes);
 
 export default v1;

@@ -1,20 +1,18 @@
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-const express_1 = require("express");
-const db_1 = require("../../config/db");
-const auth_1 = require("../../middleware/auth");
-const router = (0, express_1.Router)();
-router.get('/', auth_1.requireAuth, async (req, res) => {
+import { Router } from 'express';
+import { pgPool } from '../../config/db';
+import { requireAuth } from '../../middleware/auth';
+const router = Router();
+router.get('/', requireAuth, async (req, res) => {
     const companyId = req.auth.companyId;
     const search = String(req.query.search || '').trim();
     if (!search) {
-        const { rows } = await db_1.pgPool.query(`SELECT id, sku, brand, category, model_name, variant_spec, hsn_code, mrp, is_serialized, is_discontinued
+        const { rows } = await pgPool.query(`SELECT id, sku, brand, category, model_name, variant_spec, hsn_code, mrp, is_serialized, is_discontinued
        FROM products WHERE company_id = $1 ORDER BY brand, model_name LIMIT 100`, [companyId]);
         res.json({ items: rows });
         return;
     }
     // Check if search matches an exact serial/IMEI or 5-digit suffix first
-    const unitMatch = await db_1.pgPool.query(`SELECT u.id AS unit_id, u.imei_primary, u.imei_secondary, u.serial_number, u.status, u.site_id,
+    const unitMatch = await pgPool.query(`SELECT u.id AS unit_id, u.imei_primary, u.imei_secondary, u.serial_number, u.status, u.site_id,
             s.code AS site_code, s.name AS site_name,
             p.id AS product_id, p.sku, p.brand, p.category, p.model_name, p.variant_spec, p.mrp, p.is_serialized, p.is_discontinued
      FROM inventory_units u
@@ -28,7 +26,7 @@ router.get('/', auth_1.requireAuth, async (req, res) => {
          ))
        )
      LIMIT 25`, [companyId, search]);
-    const productMatch = await db_1.pgPool.query(`SELECT id, sku, brand, category, model_name, variant_spec, hsn_code, mrp, is_serialized, is_discontinued
+    const productMatch = await pgPool.query(`SELECT id, sku, brand, category, model_name, variant_spec, hsn_code, mrp, is_serialized, is_discontinued
      FROM products
      WHERE company_id = $1
        AND (
@@ -41,4 +39,4 @@ router.get('/', auth_1.requireAuth, async (req, res) => {
         matchedUnits: unitMatch.rows,
     });
 });
-exports.default = router;
+export default router;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
@@ -80,10 +80,12 @@ export default function CountsPage() {
   const { user } = useAuth()
   const { notify } = useRealtime()
   const quantityInputRefs = useRef<Array<HTMLInputElement | null>>([])
+  const toastTimerRef = useRef<number | null>(null)
+
   const [sites, setSites] = useState<SiteOption[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
   const [selectedSiteId, setSelectedSiteId] = useState('')
-  const [scopeLabel, setScopeLabel] = useState('')
+  const [scopeLabel, setScopeLabel] = useState('MAIN-FLOOR')
   const [lines, setLines] = useState<CountLineDraft[]>([{ ...EMPTY_LINE }])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -95,10 +97,31 @@ export default function CountsPage() {
   const [approvalError, setApprovalError] = useState('')
   const [approvalNotice, setApprovalNotice] = useState('')
   const [isApproving, setIsApproving] = useState(false)
+  const [toastMessage, setToastMessage] = useState('')
+
   const canApprove =
     user?.role === 'ADMINISTRATOR' ||
     user?.role === 'CENTRAL_STORE' ||
     user?.role === 'STORE_MANAGER'
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message)
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage('')
+      toastTimerRef.current = null
+    }, 2600)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -110,6 +133,9 @@ export default function CountsPage() {
         if (!active) return
         setSites(siteResponse.items)
         setProducts(productResponse.items)
+        if (siteResponse.items[0]?.id) {
+          setSelectedSiteId((prev) => prev || siteResponse.items[0].id)
+        }
         setLoadError('')
       })
       .catch((error: unknown) => {
@@ -137,8 +163,12 @@ export default function CountsPage() {
         : current,
     )
     notify(
-      payload.status === 'APPROVED' ? 'Escalated count approved' : 'Count escalated',
-      payload.scopeLabel ? `${payload.scopeLabel} (${payload.status})` : payload.status,
+      payload.status === 'APPROVED'
+        ? 'Escalated count approved'
+        : 'Count escalated',
+      payload.scopeLabel
+        ? `${payload.scopeLabel} (${payload.status})`
+        : payload.status,
     )
   })
 
@@ -167,7 +197,9 @@ export default function CountsPage() {
   useRealtimeEvent('transfer:updated', (payload) => {
     notify(
       'Transfer updated',
-      payload.transferNo ? `${payload.transferNo} (${payload.status})` : payload.status,
+      payload.transferNo
+        ? `${payload.transferNo} (${payload.status})`
+        : payload.status,
     )
   })
 
@@ -215,7 +247,12 @@ export default function CountsPage() {
     event.preventDefault()
     setSubmissionError('')
     setSubmission(null)
-    if (!selectedSiteId || !scopeLabel.trim() || !linesAreValid) return
+    if (!selectedSiteId || !scopeLabel.trim() || !linesAreValid) {
+      setSubmissionError(
+        'Select a site, enter a location/scope, and complete all count lines.',
+      )
+      return
+    }
 
     setIsSubmitting(true)
     try {
@@ -240,7 +277,9 @@ export default function CountsPage() {
         }),
       })
       setSubmission(result)
+      setApprovalCountId(result.countId)
       setLines([{ ...EMPTY_LINE }])
+      showToast(`Count ${result.countId} submitted (${result.status})`)
     } catch (error) {
       setSubmissionError(
         error instanceof ApiError && error.status === 403
@@ -254,8 +293,13 @@ export default function CountsPage() {
     }
   }
 
-  async function handleApprove(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function approveById(countIdToApprove: string) {
+    const trimmed = countIdToApprove.trim()
+    if (!trimmed) {
+      setApprovalError('Enter a Count ID to approve.')
+      return
+    }
+
     setApprovalError('')
     setApprovalNotice('')
     setIsApproving(true)
@@ -263,10 +307,18 @@ export default function CountsPage() {
       const result = await apiRequest<{
         countId: string
         status: string
-      }>(`/counts/${encodeURIComponent(approvalCountId.trim())}/approve`, {
+      }>(`/counts/${encodeURIComponent(trimmed)}/approve`, {
         method: 'POST',
       })
-      setApprovalNotice(`Count ${result.countId} approved successfully.`)
+      setApprovalNotice(
+        `Count ${result.countId} approved & ledger adjustments posted.`,
+      )
+      setSubmission((current) =>
+        current && current.countId === result.countId
+          ? { ...current, status: result.status }
+          : current,
+      )
+      showToast(`Count ${result.countId} approved & ledger adjustments posted`)
     } catch (error) {
       setApprovalError(getApprovalError(error, user?.role))
     } finally {
@@ -274,263 +326,422 @@ export default function CountsPage() {
     }
   }
 
+  function handleApproveFormSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void approveById(approvalCountId)
+  }
+
+  const targetApproveId = approvalCountId.trim() || submission?.countId || ''
+  const isApproved = submission?.status === 'APPROVED'
+
+  let statusBadgeTone: 'info' | 'warning' | 'success' = 'info'
+  let statusBadgeText = 'Draft — Blind Count'
+  if (submission) {
+    if (submission.status === 'APPROVED') {
+      statusBadgeTone = 'success'
+      statusBadgeText = 'Approved — Ledger Posted'
+    } else if (submission.requiresEscalation) {
+      statusBadgeTone = 'warning'
+      statusBadgeText = 'Escalated — Pending Admin Approval'
+    } else {
+      statusBadgeTone = 'warning'
+      statusBadgeText = 'Submitted — Pending Approval'
+    }
+  }
+
   return (
-    <section className="counts-page">
-      <header className="counts-heading">
-        <div>
-          <p className="eyebrow">Inventory control</p>
-          <h1>Stock Counts &amp; Adjustments</h1>
-          <p className="counts-subtitle">
-            {user?.companyCode} · Blind counts keep live system quantities hidden during entry
-          </p>
-        </div>
-        <span className="blind-count-tag">Blind count</span>
-      </header>
-
-      {loadError && (
-        <div className="count-banner error" role="alert">
-          Could not load count setup: {loadError}
-        </div>
-      )}
-      {submissionError && (
-        <div className="count-banner error" role="alert">
-          {submissionError}
-        </div>
-      )}
-      {submission && (
-        <div className="count-banner success" role="status">
-          <strong>Count submitted.</strong> Count ID: <code>{submission.countId}</code>
-          <span>Status: {submission.status}</span>
-          <span
-            className={
-              submission.requiresEscalation
-                ? 'escalation-flag required'
-                : 'escalation-flag clear'
-            }
-          >
-            {submission.requiresEscalation
-              ? 'Requires escalation'
-              : 'No escalation required'}
-          </span>
-        </div>
-      )}
-
-      <form className="count-entry-panel" onSubmit={handleSubmitCount}>
-        <div className="count-panel-heading">
-          <div>
-            <p className="step-label">Count entry</p>
-            <h2>Submit a blind / partial count</h2>
-          </div>
-          <p className="blind-reminder">
-            System quantity is intentionally not shown.
-          </p>
-        </div>
-
-        <div className="count-context-grid">
-          <label className="count-field">
-            <span>Count site</span>
+    <section className="sc-page">
+      {/* Top Session Bar */}
+      <section aria-label="Stock Count Session" className="sc-session-bar">
+        <div className="sc-session-meta">
+          <label className="sc-session-field">
+            <span className="sc-eyebrow">Site</span>
             <select
-              disabled={isLoading || sites.length === 0 || isSubmitting}
-              onChange={(event) => setSelectedSiteId(event.target.value)}
-              required
+              className="sc-select"
+              disabled={isLoading}
+              onChange={(e) => setSelectedSiteId(e.target.value)}
               value={selectedSiteId}
             >
-              <option value="">
-                {isLoading ? 'Loading assigned sites…' : 'Select site'}
-              </option>
+              <option value="">Select site…</option>
               {sites.map((site) => (
                 <option key={site.id} value={site.id}>
-                  {site.code} — {site.name}
+                  {site.name} [{site.code}]
                 </option>
               ))}
             </select>
           </label>
-          <label className="count-field">
-            <span>Scope label</span>
+
+          <div aria-hidden="true" className="sc-divider" />
+
+          <label className="sc-session-field">
+            <span className="sc-eyebrow">Location / Scope</span>
             <input
-              autoComplete="off"
-              onChange={(event) => setScopeLabel(event.target.value)}
-              placeholder="Shelf A3, accessories, receiving zone…"
+              className="sc-input sc-input--mono"
+              onChange={(e) => setScopeLabel(e.target.value)}
+              placeholder="MAIN-FLOOR"
               required
+              type="text"
               value={scopeLabel}
             />
           </label>
-        </div>
 
-        <div className="count-lines-heading">
-          <div>
-            <p className="step-label">Count lines</p>
-            <h2>Observed products and quantities</h2>
+          <div aria-hidden="true" className="sc-divider" />
+
+          <div className="sc-session-field">
+            <span className="sc-eyebrow">Session Status</span>
+            <span
+              className={`sc-badge sc-badge--${statusBadgeTone}`}
+              role="status"
+            >
+              <span aria-hidden="true" className="sc-badge-dot" />
+              <span>{statusBadgeText}</span>
+            </span>
           </div>
-          <button className="count-add-line" onClick={addLine} type="button">
-            + Add line
-          </button>
         </div>
 
-        <div className="count-lines">
-          {lines.map((line, index) => {
-            const product = products.find((item) => item.id === line.productId)
-            return (
-              <div className="count-line" key={`count-line-${index}`}>
-                <label className="count-field count-product-field">
-                  <span>Product</span>
-                  <select
-                    disabled={isLoading}
-                    onChange={(event) =>
-                      updateLine(index, { productId: event.target.value })
-                    }
-                    required
-                    value={line.productId}
-                  >
-                    <option value="">Select product</option>
-                    {products.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.sku} · {item.brand} {item.model_name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="count-field scanner-field">
-                  <span>Scan identifier <em>optional · Enter to continue</em></span>
-                  <input
-                    autoComplete="off"
-                    onChange={(event) =>
-                      updateLine(index, { scannedIdentifier: event.target.value })
-                    }
-                    onKeyDown={(event) => handleScannerEnter(event, index)}
-                    placeholder={
-                      product?.is_serialized
-                        ? 'Scan serial / IMEI'
-                        : 'Optional barcode'
-                    }
-                    value={line.scannedIdentifier}
-                  />
-                </label>
-                <label className="count-field quantity-field">
-                  <span>Counted qty</span>
-                  <input
-                    min={0}
-                    onChange={(event) =>
-                      updateLine(index, { countedQty: event.target.value })
-                    }
-                    ref={(element) => {
-                      quantityInputRefs.current[index] = element
-                    }}
-                    required
-                    type="number"
-                    value={line.countedQty}
-                  />
-                </label>
-                <label className="count-field reason-field">
-                  <span>Adjustment reason</span>
-                  <select
-                    onChange={(event) =>
-                      updateLine(index, {
-                        adjustmentReason: event.target.value as AdjustmentReason | '',
-                        reasonNote:
-                          event.target.value === 'OTHER' ? line.reasonNote : '',
-                      })
-                    }
-                    value={line.adjustmentReason}
-                  >
-                    <option value="">No adjustment reason</option>
-                    {ADJUSTMENT_REASONS.map((reason) => (
-                      <option key={reason} value={reason}>
-                        {reason.replaceAll('_', ' ')}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {line.adjustmentReason === 'OTHER' && (
-                  <label className="count-field reason-note-field">
-                    <span>Reason note <em>required</em></span>
-                    <input
-                      onChange={(event) =>
-                        updateLine(index, { reasonNote: event.target.value })
-                      }
-                      placeholder="Explain the adjustment reason"
-                      required
-                      value={line.reasonNote}
-                    />
-                  </label>
-                )}
-                <button
-                  aria-label={`Remove count line ${index + 1}`}
-                  className="count-remove-line"
-                  onClick={() => removeLine(index)}
-                  type="button"
-                >
-                  Remove
-                </button>
-              </div>
-            )
-          })}
-        </div>
-
-        <footer className="count-submit-footer">
-          <p>
-            {lines.length} count line{lines.length === 1 ? '' : 's'} · counts remain
-            pending approval after submission
-          </p>
+        {canApprove && (
           <button
-            className="count-submit-button"
-            disabled={
-              isSubmitting ||
-              isLoading ||
-              !selectedSiteId ||
-              !scopeLabel.trim() ||
-              !linesAreValid
-            }
-            type="submit"
+            className="sc-btn-primary"
+            disabled={isApproving || !targetApproveId || isApproved}
+            onClick={() => void approveById(targetApproveId)}
+            type="button"
           >
-            {isSubmitting ? 'Submitting count…' : 'Submit count'}
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+            <span>
+              {isApproving
+                ? 'Posting…'
+                : 'Approve & Post Ledger Adjustments'}
+            </span>
           </button>
-        </footer>
-      </form>
+        )}
+      </section>
 
-      {canApprove && (
-        <section className="approval-panel">
-          <div className="count-panel-heading">
-            <div>
-              <p className="step-label">Approval</p>
-              <h2>Approve a submitted count</h2>
-            </div>
-            <span className="approval-role">Authorized approvers</span>
+      {loadError && (
+        <div className="sc-alert sc-alert--error" role="alert">
+          Could not load count setup: {loadError}
+        </div>
+      )}
+
+      {submissionError && (
+        <div className="sc-alert sc-alert--error" role="alert">
+          {submissionError}
+        </div>
+      )}
+
+      {submission && (
+        <div className="sc-alert sc-alert--success" role="status">
+          <span>
+            <strong>Count submitted.</strong> Count ID:{' '}
+            <code className="sc-mono">{submission.countId}</code> · Status:{' '}
+            <strong>{submission.status}</strong>
+          </span>
+          <span
+            className={
+              submission.requiresEscalation
+                ? 'sc-badge sc-badge--error'
+                : 'sc-badge sc-badge--success'
+            }
+          >
+            <span aria-hidden="true" className="sc-badge-dot" />
+            <span>
+              {submission.requiresEscalation
+                ? 'Requires Admin Escalation'
+                : 'Within Standard Approval'}
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Main Card: Physical Stock Count Entry */}
+      <section aria-label="Physical Stock Count" className="sc-card">
+        <header className="sc-card-header">
+          <div className="sc-card-title-row">
+            <span aria-hidden="true" className="sc-icon-primary">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                <path d="m9 14 2 2 4-4" />
+              </svg>
+            </span>
+            <h1 className="sc-card-title">
+              Physical Stock Count — Blind Cycle Entry
+            </h1>
           </div>
-          <p className="approval-description">
-            Enter the count ID from the submission result. Approval applies count
-            adjustments to site stock.
-          </p>
-          {approvalError && (
-            <div className="count-banner error" role="alert">
-              {approvalError}
+
+          <div className="sc-header-meta">
+            <span className="sc-auditor-text">
+              Audited by: {user?.fullName || 'Operator'}
+            </span>
+            <button
+              className="sc-btn-secondary"
+              onClick={addLine}
+              type="button"
+            >
+              + Add Line
+            </button>
+          </div>
+        </header>
+
+        <form onSubmit={(e) => void handleSubmitCount(e)}>
+          <div className="sc-table-wrap">
+            <table className="sc-table">
+              <thead>
+                <tr>
+                  <th scope="col">Item Code / Product</th>
+                  <th scope="col">Scanned IMEI / Serial</th>
+                  <th className="right" scope="col">
+                    Physical Counted
+                  </th>
+                  <th scope="col">Adjustment Reason</th>
+                  <th className="right" scope="col">
+                    Remove
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {lines.map((line, index) => (
+                  <tr key={index}>
+                    <td>
+                      <select
+                        aria-label={`Product for line ${index + 1}`}
+                        className="sc-select"
+                        onChange={(e) =>
+                          updateLine(index, { productId: e.target.value })
+                        }
+                        required
+                        value={line.productId}
+                      >
+                        <option value="">Select product…</option>
+                        {products.map((product) => (
+                          <option key={product.id} value={product.id}>
+                            {product.sku} · {product.brand} {product.model_name}
+                            {product.variant_spec
+                              ? ` (${product.variant_spec})`
+                              : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+
+                    <td>
+                      <input
+                        aria-label={`Scanned identifier for line ${index + 1}`}
+                        className="sc-input sc-input--mono"
+                        onChange={(e) =>
+                          updateLine(index, {
+                            scannedIdentifier: e.target.value,
+                          })
+                        }
+                        onKeyDown={(e) => handleScannerEnter(e, index)}
+                        placeholder="Scan IMEI / Serial (optional)..."
+                        type="text"
+                        value={line.scannedIdentifier}
+                      />
+                    </td>
+
+                    <td className="right">
+                      <input
+                        aria-label={`Physical counted quantity for line ${index + 1}`}
+                        className="sc-input sc-input--num"
+                        min={0}
+                        onChange={(e) =>
+                          updateLine(index, { countedQty: e.target.value })
+                        }
+                        ref={(el) => {
+                          quantityInputRefs.current[index] = el
+                        }}
+                        required
+                        step={1}
+                        type="number"
+                        value={line.countedQty}
+                      />
+                    </td>
+
+                    <td>
+                      <div className="sc-reason-stack">
+                        <select
+                          aria-label={`Adjustment reason for line ${index + 1}`}
+                          className="sc-select"
+                          onChange={(e) =>
+                            updateLine(index, {
+                              adjustmentReason: e.target.value as
+                                | AdjustmentReason
+                                | '',
+                            })
+                          }
+                          value={line.adjustmentReason}
+                        >
+                          <option value="">None (Standard)</option>
+                          {ADJUSTMENT_REASONS.map((reason) => (
+                            <option key={reason} value={reason}>
+                              {reason}
+                            </option>
+                          ))}
+                        </select>
+
+                        {line.adjustmentReason === 'OTHER' && (
+                          <input
+                            aria-label={`Reason note for line ${index + 1}`}
+                            className="sc-input"
+                            onChange={(e) =>
+                              updateLine(index, { reasonNote: e.target.value })
+                            }
+                            placeholder="Explain OTHER reason..."
+                            required
+                            type="text"
+                            value={line.reasonNote}
+                          />
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="right">
+                      <button
+                        aria-label={`Remove line ${index + 1}`}
+                        className="sc-remove-btn"
+                        onClick={() => removeLine(index)}
+                        type="button"
+                      >
+                        <svg
+                          aria-hidden="true"
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M3 6h18" />
+                          <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                          <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                        </svg>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <footer className="sc-card-footer">
+            <p className="sc-footer-hint">
+              Blind Count Mode: System expected quantities remain hidden during
+              entry to ensure independent verification.
+            </p>
+            <button
+              className="sc-btn-primary"
+              disabled={isSubmitting || isLoading}
+              type="submit"
+            >
+              {isSubmitting ? 'Submitting…' : 'Submit Physical Count'}
+            </button>
+          </footer>
+        </form>
+      </section>
+
+      {/* Approval Lookup Card */}
+      {canApprove && (
+        <section aria-label="Approve Submitted Count" className="sc-card">
+          <header className="sc-card-header">
+            <div className="sc-card-title-row">
+              <h2 className="sc-card-title">
+                Approve Count &amp; Post Ledger Adjustments
+              </h2>
             </div>
-          )}
-          {approvalNotice && (
-            <div className="count-banner success" role="status">
-              {approvalNotice}
-            </div>
-          )}
-          <form className="approval-form" onSubmit={handleApprove}>
-            <label className="count-field">
-              <span>Submitted count ID</span>
+            <span className="sc-auditor-text">
+              Role: {user?.role}
+            </span>
+          </header>
+
+          <form
+            className="sc-approval-bar"
+            onSubmit={handleApproveFormSubmit}
+          >
+            <label className="sc-session-field">
+              <span className="sc-eyebrow">Count ID</span>
               <input
-                autoComplete="off"
-                onChange={(event) => setApprovalCountId(event.target.value)}
-                placeholder="Paste count ID"
+                className="sc-input sc-input--mono"
+                onChange={(e) => setApprovalCountId(e.target.value)}
+                placeholder="Paste submitted Count UUID..."
                 required
+                type="text"
                 value={approvalCountId}
               />
             </label>
             <button
-              className="approve-button"
-              disabled={isApproving || !approvalCountId.trim()}
+              className="sc-btn-primary"
+              disabled={isApproving}
               type="submit"
             >
-              {isApproving ? 'Approving…' : 'Approve count'}
+              {isApproving ? 'Approving…' : 'Approve & Post'}
             </button>
           </form>
+
+          {approvalError && (
+            <div
+              className="sc-alert sc-alert--error"
+              role="alert"
+              style={{ margin: '0 16px 16px' }}
+            >
+              {approvalError}
+            </div>
+          )}
+
+          {approvalNotice && (
+            <div
+              className="sc-alert sc-alert--success"
+              role="status"
+              style={{ margin: '0 16px 16px' }}
+            >
+              {approvalNotice}
+            </div>
+          )}
         </section>
+      )}
+
+      {toastMessage && (
+        <div aria-live="polite" className="sc-toast" role="status">
+          <span aria-hidden="true" className="sc-toast-icon">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+          </span>
+          <span>{toastMessage}</span>
+        </div>
       )}
     </section>
   )

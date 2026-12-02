@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { emitCountEscalated, emitStockUpdated } from '../../realtime/socket';
+import { appendMovement } from '../../services/movement-ledger.service';
 
 const router = Router();
 
@@ -215,6 +216,19 @@ router.post('/:id/approve', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
           userId,
         ]
       );
+
+      await appendMovement(client, {
+        companyId,
+        siteId: count.site_id,
+        productId: line.product_id,
+        movementType: 'COUNT_ADJUSTMENT',
+        stockStatus: 'SEALED',
+        deltaQty: delta,
+        actorUserId: userId,
+        referenceType: 'STOCK_COUNT',
+        referenceId: String(countId),
+        notes: line.reason_note || line.adjustment_reason || null,
+      });
     }
 
     await client.query(

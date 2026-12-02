@@ -8,6 +8,11 @@ import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles } from '../../middleware/auth';
 import { isValidImei15 } from '../../utils/imei';
 import { emitStockUpdated } from '../../realtime/socket';
+import {
+  enqueueImport,
+  getImportJobId,
+  importQueue,
+} from '../../queues/import.queue';
 
 const router = Router();
 const SITE_COLUMNS = [
@@ -791,6 +796,308 @@ function getHeaderIndex(headers: string[]): Map<string, number> {
   return new Map(headers.map((header, index) => [header, index]));
 }
 
+const IMPORT_ROW_STATUSES = ['LOADED', 'CORRECTED', 'SKIPPED'] as const;
+const IMPORT_ROW_STATUS_FILTERS: Record<string, (typeof IMPORT_ROW_STATUSES)[number]> = {
+  LOADED: 'LOADED',
+  CORRECTED: 'CORRECTED',
+  SKIPPED: 'SKIPPED',
+  LOADED_WITH_CORRECTION: 'CORRECTED',
+  EXCLUDED: 'SKIPPED',
+};
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+router.post(
+  '/',
+  requireAuth,
+  requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'),
+  receiveWorkbook,
+  async (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Upload a spreadsheet in the "file" field' });
+      return;
+    }
+    if (!/\.(xlsx|xls|csv)$/i.test(file.originalname)) {
+      res.status(400).json({ error: 'Only .xlsx, .xls, and .csv imports are supported' });
+      return;
+    }
+
+    const fileSha256 = createHash('sha256').update(file.buffer).digest('hex');
+    const fileName = file.originalname.replace(/\\/g, '/').split('/').pop()?.slice(0, 255);
+    if (!fileName) {
+      res.status(400).json({ error: 'Uploaded file name is invalid' });
+      return;
+    }
+
+    try {
+      const inserted = await pgPool.query<{
+        id: string;
+        status: string;
+        is_idempotent_replay: boolean;
+      }>(
+        `INSERT INTO import_batches (
+           company_id, file_name, file_sha256, total_rows, created_by,
+           uploaded_by_user_id, status, file_data
+         ) VALUES ($1, $2, $3, 0, $4, $4, 'QUEUED', $5)
+         ON CONFLICT (company_id, file_sha256) DO NOTHING
+         RETURNING id, status, is_idempotent_replay`,
+        [
+          req.auth!.companyId,
+          fileName,
+          fileSha256,
+          req.auth!.userId,
+          file.buffer,
+        ],
+      );
+
+      const duplicate = !inserted.rowCount;
+      let batch = inserted.rows[0];
+      if (duplicate) {
+        const existing = await pgPool.query<{
+          id: string;
+          status: string;
+          is_idempotent_replay: boolean;
+        }>(
+          `UPDATE import_batches
+           SET is_idempotent_replay = TRUE
+           WHERE company_id = $1 AND file_sha256 = $2
+           RETURNING id, status, is_idempotent_replay`,
+          [req.auth!.companyId, fileSha256],
+        );
+        batch = existing.rows[0];
+      }
+      if (!batch) {
+        throw new Error('Import batch could not be created or recovered');
+      }
+
+      if (duplicate && batch.status === 'FAILED') {
+        const jobId = getImportJobId(req.auth!.companyId, fileSha256);
+        const previousJob = await importQueue.getJob(jobId);
+        const previousState = previousJob ? await previousJob.getState() : null;
+        if (!previousJob || previousState === 'failed') {
+          if (previousJob) await previousJob.remove();
+          const retried = await pgPool.query<{ status: string }>(
+            `UPDATE import_batches
+             SET status = 'QUEUED', error_message = NULL, completed_at = NULL
+             WHERE id = $1 AND company_id = $2 AND status = 'FAILED'
+             RETURNING status`,
+            [batch.id, req.auth!.companyId],
+          );
+          if (retried.rowCount) batch.status = retried.rows[0].status;
+        }
+      }
+
+      if (batch.status === 'QUEUED') {
+        try {
+          await enqueueImport(
+            batch.id,
+            req.auth!.companyId,
+            fileSha256,
+          );
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : 'Unable to enqueue import job';
+          await pgPool.query(
+            `UPDATE import_batches
+             SET status = 'FAILED', error_message = $1, completed_at = NOW()
+             WHERE id = $2 AND company_id = $3 AND status = 'QUEUED'`,
+            [message.slice(0, 2000), batch.id, req.auth!.companyId],
+          );
+          res.status(503).json({ error: 'Import was saved but could not be queued' });
+          return;
+        }
+      }
+
+      res.status(duplicate ? 200 : 202).json({
+        batchId: batch.id,
+        status: batch.status,
+        duplicate,
+        isIdempotentReplay: batch.is_idempotent_replay,
+      });
+    } catch (error) {
+      res.status(500).json({
+        error:
+          error instanceof Error
+            ? `Unable to create import batch: ${error.message}`
+            : 'Unable to create import batch',
+      });
+    }
+  },
+);
+
+router.get('/:batchId', requireAuth, async (req, res) => {
+  const batchId = String(req.params.batchId);
+  if (!UUID_PATTERN.test(batchId)) {
+    res.status(404).json({ error: 'Import batch not found' });
+    return;
+  }
+
+  try {
+    const result = await pgPool.query(
+      `SELECT id, file_name, file_sha256, status, total_rows, loaded_count,
+              corrected_count, skipped_count, is_idempotent_replay,
+              error_message, created_at, completed_at
+       FROM import_batches
+       WHERE id = $1 AND company_id = $2`,
+      [batchId, req.auth!.companyId],
+    );
+    if (!result.rowCount) {
+      res.status(404).json({ error: 'Import batch not found' });
+      return;
+    }
+    const batch = result.rows[0];
+    res.json({
+      batchId: batch.id,
+      fileName: batch.file_name,
+      fileSha256: batch.file_sha256,
+      status: batch.status,
+      totalRows: batch.total_rows,
+      loadedCount: batch.loaded_count,
+      correctedCount: batch.corrected_count,
+      skippedCount: batch.skipped_count,
+      isIdempotentReplay: batch.is_idempotent_replay,
+      errorMessage: batch.error_message,
+      createdAt: batch.created_at,
+      completedAt: batch.completed_at,
+      summary: {
+        totalRows: batch.total_rows,
+        loadedCount: batch.loaded_count,
+        correctedCount: batch.corrected_count,
+        skippedCount: batch.skipped_count,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      error:
+        error instanceof Error
+          ? `Unable to read import batch: ${error.message}`
+          : 'Unable to read import batch',
+    });
+  }
+});
+
+router.get('/:batchId/rows', requireAuth, async (req, res) => {
+  const batchId = String(req.params.batchId);
+  if (!UUID_PATTERN.test(batchId)) {
+    res.status(404).json({ error: 'Import batch not found' });
+    return;
+  }
+
+  const requestedStatus = cleanText(req.query.status).toUpperCase();
+  const status = requestedStatus
+    ? IMPORT_ROW_STATUS_FILTERS[requestedStatus]
+    : undefined;
+  if (requestedStatus && !status) {
+    res.status(400).json({
+      error: `status must be one of ${[
+        ...IMPORT_ROW_STATUSES,
+        'LOADED_WITH_CORRECTION',
+        'EXCLUDED',
+      ].join(', ')}`,
+    });
+    return;
+  }
+  const page = Number(req.query.page ?? 1);
+  const limit = Number(req.query.limit ?? 50);
+  if (!Number.isInteger(page) || page < 1) {
+    res.status(400).json({ error: 'page must be a positive integer' });
+    return;
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    res.status(400).json({ error: 'limit must be an integer between 1 and 200' });
+    return;
+  }
+
+  try {
+    const batchResult = await pgPool.query(
+      `SELECT id, file_name, file_sha256, status, total_rows, loaded_count,
+              corrected_count, skipped_count, excluded_count, is_idempotent_replay,
+              created_at, completed_at
+       FROM import_batches
+       WHERE id = $1 AND company_id = $2`,
+      [batchId, req.auth!.companyId],
+    );
+    if (!batchResult.rowCount) {
+      res.status(404).json({ error: 'Import batch not found' });
+      return;
+    }
+
+    const values: unknown[] = [batchId, req.auth!.companyId];
+    const conditions = ['batch_id = $1', 'company_id = $2'];
+    if (status) {
+      values.push(status);
+      conditions.push(`status = $${values.length}`);
+    }
+    const search = cleanText(req.query.search);
+    if (search) {
+      values.push(`%${search}%`);
+      conditions.push(
+        `(reason ILIKE $${values.length} OR raw_payload::text ILIKE $${values.length} OR normalized_payload::text ILIKE $${values.length})`,
+      );
+    }
+
+    const where = conditions.join(' AND ');
+    const offset = (page - 1) * limit;
+    const countResult = await pgPool.query<{ total: number }>(
+      `SELECT COUNT(*)::int AS total
+       FROM import_batch_rows
+       WHERE ${where}`,
+      values,
+    );
+    const rowValues = [...values, limit, offset];
+    const rowsResult = await pgPool.query(
+      `SELECT id, row_number AS "rowNumber", row_key AS "rowKey", status,
+              CASE status
+                WHEN 'LOADED' THEN 'LOADED'
+                WHEN 'CORRECTED' THEN 'LOADED_WITH_CORRECTION'
+                ELSE 'EXCLUDED'
+              END AS outcome,
+              raw_payload AS "rawPayload",
+              normalized_payload AS "normalizedPayload",
+              reason, reason AS "detailReason", notes,
+              item_variant_id AS "itemVariantId",
+              unit_id AS "unitId", created_at AS "createdAt"
+       FROM import_batch_rows
+       WHERE ${where}
+       ORDER BY row_number
+       LIMIT $${rowValues.length - 1} OFFSET $${rowValues.length}`,
+      rowValues,
+    );
+    const batch = batchResult.rows[0];
+    res.json({
+      batch: {
+        id: batch.id,
+        sourceFilename: batch.file_name,
+        fileSha256: batch.file_sha256,
+        status: batch.status,
+        totalRows: batch.total_rows,
+        loadedCount: batch.loaded_count,
+        correctedCount: batch.corrected_count,
+        excludedCount: batch.excluded_count,
+        skippedCount: batch.skipped_count,
+        idempotentReplay: batch.is_idempotent_replay,
+        createdAt: batch.created_at,
+        completedAt: batch.completed_at,
+      },
+      rows: rowsResult.rows,
+      pagination: {
+        page,
+        limit,
+        total: countResult.rows[0].total,
+        pageCount: Math.ceil(countResult.rows[0].total / limit),
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      error:
+        error instanceof Error
+          ? `Unable to read import rows: ${error.message}`
+          : 'Unable to read import rows',
+    });
+  }
+});
+
 router.post(
   '/legacy',
   requireAuth,
@@ -886,11 +1193,12 @@ router.post(
       await client.query('BEGIN');
       const insertedBatch = await client.query(
         `INSERT INTO import_batches (
-           company_id, file_name, file_sha256, total_rows, created_by
-         ) VALUES ($1, $2, $3, $4, $5)
+           company_id, file_name, file_sha256, total_rows, created_by,
+           uploaded_by_user_id, status
+         ) VALUES ($1, $2, $3, $4, $5, $5, 'PROCESSING')
          ON CONFLICT (company_id, file_sha256) DO NOTHING
          RETURNING id, file_name, file_sha256, total_rows, loaded_count,
-                   corrected_count, excluded_count, created_at`,
+                   corrected_count, excluded_count, skipped_count, status, created_at`,
         [
           req.auth!.companyId,
           file.originalname.slice(0, 255),
@@ -901,9 +1209,16 @@ router.post(
       );
 
       if (!insertedBatch.rowCount) {
+        await client.query(
+          `UPDATE import_batches
+           SET is_idempotent_replay = TRUE
+           WHERE company_id = $1 AND file_sha256 = $2`,
+          [req.auth!.companyId, fileSha256],
+        );
         const existing = await client.query(
           `SELECT id, file_name, file_sha256, total_rows, loaded_count,
-                  corrected_count, excluded_count, created_at
+                  corrected_count, excluded_count, skipped_count, status,
+                  is_idempotent_replay, created_at, completed_at
            FROM import_batches
            WHERE company_id = $1 AND file_sha256 = $2
            FOR UPDATE`,
@@ -965,15 +1280,28 @@ router.post(
 
         await client.query(
           `INSERT INTO import_batch_rows (
-             batch_id, company_id, row_number, disposition, notes, raw_payload
-           ) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+             batch_id, company_id, row_number, disposition, status,
+             notes, raw_payload, normalized_payload, reason
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $6)`,
           [
             batch.id,
             req.auth!.companyId,
             rowNumber,
             result.disposition,
+            result.disposition === 'LOADED'
+              ? 'LOADED'
+              : result.disposition === 'LOADED_WITH_CORRECTION'
+                ? 'CORRECTED'
+                : 'SKIPPED',
             result.notes,
             JSON.stringify(result.rawPayload),
+            JSON.stringify(
+              typeof result.rawPayload === 'object' &&
+                result.rawPayload !== null &&
+                'normalized' in result.rawPayload
+                ? result.rawPayload.normalized
+                : {},
+            ),
           ],
         );
         await client.query('RELEASE SAVEPOINT legacy_import_row');
@@ -988,7 +1316,8 @@ router.post(
       }
       await client.query(
         `UPDATE import_batches
-         SET loaded_count = $1, corrected_count = $2, excluded_count = $3
+         SET loaded_count = $1, corrected_count = $2, excluded_count = $3,
+             skipped_count = $3, status = 'COMPLETED', completed_at = NOW()
          WHERE id = $4`,
         [loadedCount, correctedCount, excludedCount, batch.id],
       );
@@ -1022,84 +1351,5 @@ router.post(
     }
   },
 );
-
-router.get('/:batchId/rows', requireAuth, async (req, res) => {
-  const batchId = String(req.params.batchId);
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchId)) {
-    res.status(404).json({ error: 'Import batch not found' });
-    return;
-  }
-
-  const status = cleanText(req.query.status).toUpperCase();
-  if (status && !DISPOSITIONS.includes(status as ImportDisposition)) {
-    res.status(400).json({
-      error: `status must be one of ${DISPOSITIONS.join(', ')}`,
-    });
-    return;
-  }
-
-  const page = Number(req.query.page ?? 1);
-  const limit = Number(req.query.limit ?? 50);
-  if (!Number.isInteger(page) || page < 1) {
-    res.status(400).json({ error: 'page must be a positive integer' });
-    return;
-  }
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-    res.status(400).json({ error: 'limit must be an integer between 1 and 200' });
-    return;
-  }
-
-  const batchResult = await pgPool.query(
-    `SELECT id, file_name, total_rows, loaded_count, corrected_count,
-            excluded_count, created_at
-     FROM import_batches
-     WHERE id = $1 AND company_id = $2`,
-    [batchId, req.auth!.companyId],
-  );
-  if (!batchResult.rowCount) {
-    res.status(404).json({ error: 'Import batch not found' });
-    return;
-  }
-
-  const search = cleanText(req.query.search);
-  const values: unknown[] = [batchId, req.auth!.companyId];
-  const conditions = ['batch_id = $1', 'company_id = $2'];
-  if (status) {
-    values.push(status);
-    conditions.push(`disposition = $${values.length}`);
-  }
-  if (search) {
-    values.push(`%${search}%`);
-    conditions.push(
-      `(notes ILIKE $${values.length} OR raw_payload::text ILIKE $${values.length})`,
-    );
-  }
-  const where = conditions.join(' AND ');
-  const offset = (page - 1) * limit;
-  const countResult = await pgPool.query(
-    `SELECT COUNT(*)::int AS total FROM import_batch_rows WHERE ${where}`,
-    values,
-  );
-  const rowValues = [...values, limit, offset];
-  const rowsResult = await pgPool.query(
-    `SELECT row_number AS "rowNumber", disposition, notes, raw_payload AS "rawPayload"
-     FROM import_batch_rows
-     WHERE ${where}
-     ORDER BY row_number
-     LIMIT $${rowValues.length - 1} OFFSET $${rowValues.length}`,
-    rowValues,
-  );
-
-  res.json({
-    batch: batchResult.rows[0],
-    rows: rowsResult.rows,
-    pagination: {
-      page,
-      limit,
-      total: countResult.rows[0].total,
-      pageCount: Math.ceil(countResult.rows[0].total / limit),
-    },
-  });
-});
 
 export default router;

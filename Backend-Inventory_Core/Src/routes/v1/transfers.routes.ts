@@ -4,6 +4,7 @@ import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { withRedisLock } from '../../utils/lock';
 import { emitStockUpdated, emitTransferUpdated } from '../../realtime/socket';
+import { appendMovement } from '../../services/movement-ledger.service';
 
 const router = Router();
 
@@ -189,6 +190,19 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
              VALUES ($1, $2, $3, 'IN_TRANSIT', $4, $5, $6)`,
             [companyId, unit.id, unit.status, fromSiteId, `Dispatched on transfer ${transferNo}`, userId]
           );
+
+          await appendMovement(client, {
+            companyId,
+            siteId: fromSiteId,
+            productId: item.productId,
+            movementType: 'TRANSFER_OUT',
+            stockStatus: unit.status === 'DEMO' || unit.status === 'OPEN_BOX' ? unit.status : 'SEALED',
+            deltaQty: -1,
+            unitId: unit.id,
+            actorUserId: userId,
+            referenceType: 'TRANSFER',
+            referenceId: transferNo,
+          });
         } else {
           // Quantity-tracked item deduction
           const balRes = await client.query(
@@ -209,6 +223,17 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
              ) VALUES ($1, $2, $3, 'TRANSFER_OUT', $4, $5, 'TRANSFER_DISPATCH', $6, $7)`,
             [companyId, item.productId, fromSiteId, -item.quantity, newBal, transferNo, userId]
           );
+          await appendMovement(client, {
+            companyId,
+            siteId: fromSiteId,
+            productId: item.productId,
+            movementType: 'TRANSFER_OUT',
+            stockStatus: 'SEALED',
+            deltaQty: -item.quantity,
+            actorUserId: userId,
+            referenceType: 'TRANSFER',
+            referenceId: transferNo,
+          });
           await client.query(
             `INSERT INTO transfer_items (transfer_id, product_id, dispatched_qty) VALUES ($1, $2, $3)`,
             [transfer.id, item.productId, item.quantity]
@@ -332,6 +357,18 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
            VALUES ($1, $2, 'IN_TRANSIT', 'SEALED', $3, $4, $5)`,
           [companyId, line.unit_id, transfer.to_site_id, `Received transfer ${transfer.transfer_no}`, userId]
         );
+        await appendMovement(client, {
+          companyId,
+          siteId: transfer.to_site_id,
+          productId: line.product_id,
+          movementType: 'TRANSFER_IN',
+          stockStatus: 'SEALED',
+          deltaQty: 1,
+          unitId: line.unit_id,
+          actorUserId: userId,
+          referenceType: 'TRANSFER',
+          referenceId: transfer.transfer_no,
+        });
       } else if (!line.unit_id && incoming.receivedQty > 0) {
         const balRes = await client.query(
           `SELECT COALESCE(running_balance, 0)::int AS bal
@@ -347,6 +384,17 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
            ) VALUES ($1, $2, $3, 'TRANSFER_IN', $4, $5, 'TRANSFER_RECEIVE', $6, $7)`,
           [companyId, line.product_id, transfer.to_site_id, incoming.receivedQty, newBal, transfer.transfer_no, userId]
         );
+        await appendMovement(client, {
+          companyId,
+          siteId: transfer.to_site_id,
+          productId: line.product_id,
+          movementType: 'TRANSFER_IN',
+          stockStatus: 'SEALED',
+          deltaQty: incoming.receivedQty,
+          actorUserId: userId,
+          referenceType: 'TRANSFER',
+          referenceId: transfer.transfer_no,
+        });
       }
     }
 

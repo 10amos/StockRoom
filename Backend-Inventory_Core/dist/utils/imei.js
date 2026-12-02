@@ -1,7 +1,4 @@
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.isValidImei15 = isValidImei15;
-function isValidImei15(raw) {
+export function isValidImei15(raw) {
     const cleaned = raw.trim();
     if (!/^\d{15}$/.test(cleaned))
         return false;

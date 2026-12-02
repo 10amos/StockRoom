@@ -1,49 +1,12 @@
-"use strict";
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-Object.defineProperty(exports, "__esModule", { value: true });
-const node_crypto_1 = require("node:crypto");
-const express_1 = require("express");
-const multer_1 = __importDefault(require("multer"));
-const XLSX = __importStar(require("xlsx"));
-const db_1 = require("../../config/db");
-const auth_1 = require("../../middleware/auth");
-const imei_1 = require("../../utils/imei");
-const router = (0, express_1.Router)();
+import { createHash } from 'node:crypto';
+import { Router } from 'express';
+import multer from 'multer';
+import * as XLSX from 'xlsx';
+import { pgPool } from '../../config/db';
+import { requireAuth, requireRoles } from '../../middleware/auth';
+import { isValidImei15 } from '../../utils/imei';
+import { emitStockUpdated } from '../../realtime/socket';
+const router = Router();
 const SITE_COLUMNS = [
     'Q_HZ',
     'Q_AM',
@@ -60,8 +23,8 @@ const DISPOSITIONS = [
     'LOADED_WITH_CORRECTION',
     'EXCLUDED',
 ];
-const upload = (0, multer_1.default)({
-    storage: multer_1.default.memoryStorage(),
+const upload = multer({
+    storage: multer.memoryStorage(),
     limits: { fileSize: 20 * 1024 * 1024, files: 1 },
 });
 const receiveWorkbook = (req, res, next) => {
@@ -70,7 +33,7 @@ const receiveWorkbook = (req, res, next) => {
             next();
             return;
         }
-        if (error instanceof multer_1.default.MulterError) {
+        if (error instanceof multer.MulterError) {
             const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
             res.status(status).json({ error: `Workbook upload failed: ${error.message}` });
             return;
@@ -301,7 +264,7 @@ function normalizeRow(headers, row, sitesByHeader, sitesByCode) {
     };
 }
 function getIdentifierCorrection(identifier) {
-    if (/^\d{15}$/.test(identifier) && !(0, imei_1.isValidImei15)(identifier)) {
+    if (/^\d{15}$/.test(identifier) && !isValidImei15(identifier)) {
         return '15-digit IMEI failed Luhn check';
     }
     if (/^\d{14}$/.test(identifier) || /^\d{16}$/.test(identifier)) {
@@ -310,7 +273,7 @@ function getIdentifierCorrection(identifier) {
     return null;
 }
 function makePlaceholderSerial(batchId, rowNumber, siteCode, sequence) {
-    const suffix = (0, node_crypto_1.createHash)('sha256')
+    const suffix = createHash('sha256')
         .update(`${batchId}:${rowNumber}:${siteCode}:${sequence}`)
         .digest('hex')
         .slice(0, 10)
@@ -391,7 +354,7 @@ async function getOrCreateProduct(client, input) {
         };
     }
     const slug = (value) => value.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18);
-    const skuDigest = (0, node_crypto_1.createHash)('sha256')
+    const skuDigest = createHash('sha256')
         .update(`${input.brand.toLowerCase()}|${input.model.toLowerCase()}|${input.category}`)
         .digest('hex')
         .slice(0, 12)
@@ -608,7 +571,7 @@ async function importOneRow(client, input) {
 function getHeaderIndex(headers) {
     return new Map(headers.map((header, index) => [header, index]));
 }
-router.post('/legacy', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE'), receiveWorkbook, async (req, res) => {
+router.post('/legacy', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), receiveWorkbook, async (req, res) => {
     const file = req.file;
     if (!file) {
         res.status(400).json({ error: 'Upload the workbook in the "file" field' });
@@ -670,7 +633,7 @@ router.post('/legacy', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRAT
         res.status(413).json({ error: 'STOCK sheet exceeds the 50,000 row import limit' });
         return;
     }
-    const siteResult = await db_1.pgPool.query('SELECT id, code FROM sites WHERE company_id = $1 AND is_active = TRUE', [req.auth.companyId]);
+    const siteResult = await pgPool.query('SELECT id, code FROM sites WHERE company_id = $1 AND is_active = TRUE', [req.auth.companyId]);
     const companySites = siteResult.rows;
     const sitesByCode = new Map(companySites.map((site) => [site.code.toUpperCase(), site]));
     const sitesByHeader = new Map();
@@ -680,8 +643,8 @@ router.post('/legacy', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRAT
         if (site)
             sitesByHeader.set(column, site);
     }
-    const fileSha256 = (0, node_crypto_1.createHash)('sha256').update(file.buffer).digest('hex');
-    const client = await db_1.pgPool.connect();
+    const fileSha256 = createHash('sha256').update(file.buffer).digest('hex');
+    const client = await pgPool.connect();
     try {
         await client.query('BEGIN');
         const insertedBatch = await client.query(`INSERT INTO import_batches (
@@ -772,6 +735,13 @@ router.post('/legacy', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRAT
          SET loaded_count = $1, corrected_count = $2, excluded_count = $3
          WHERE id = $4`, [loadedCount, correctedCount, excludedCount, batch.id]);
         await client.query('COMMIT');
+        emitStockUpdated(req.auth.companyId, {
+            source: 'legacy_import',
+            batchId: batch.id,
+            loadedCount,
+            correctedCount,
+            excludedCount,
+        });
         res.status(201).json({
             batch: {
                 ...batch,
@@ -794,7 +764,7 @@ router.post('/legacy', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRAT
         client.release();
     }
 });
-router.get('/:batchId/rows', auth_1.requireAuth, async (req, res) => {
+router.get('/:batchId/rows', requireAuth, async (req, res) => {
     const batchId = String(req.params.batchId);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchId)) {
         res.status(404).json({ error: 'Import batch not found' });
@@ -817,7 +787,7 @@ router.get('/:batchId/rows', auth_1.requireAuth, async (req, res) => {
         res.status(400).json({ error: 'limit must be an integer between 1 and 200' });
         return;
     }
-    const batchResult = await db_1.pgPool.query(`SELECT id, file_name, total_rows, loaded_count, corrected_count,
+    const batchResult = await pgPool.query(`SELECT id, file_name, total_rows, loaded_count, corrected_count,
             excluded_count, created_at
      FROM import_batches
      WHERE id = $1 AND company_id = $2`, [batchId, req.auth.companyId]);
@@ -838,9 +808,9 @@ router.get('/:batchId/rows', auth_1.requireAuth, async (req, res) => {
     }
     const where = conditions.join(' AND ');
     const offset = (page - 1) * limit;
-    const countResult = await db_1.pgPool.query(`SELECT COUNT(*)::int AS total FROM import_batch_rows WHERE ${where}`, values);
+    const countResult = await pgPool.query(`SELECT COUNT(*)::int AS total FROM import_batch_rows WHERE ${where}`, values);
     const rowValues = [...values, limit, offset];
-    const rowsResult = await db_1.pgPool.query(`SELECT row_number AS "rowNumber", disposition, notes, raw_payload AS "rawPayload"
+    const rowsResult = await pgPool.query(`SELECT row_number AS "rowNumber", disposition, notes, raw_payload AS "rawPayload"
      FROM import_batch_rows
      WHERE ${where}
      ORDER BY row_number
@@ -856,4 +826,4 @@ router.get('/:batchId/rows', auth_1.requireAuth, async (req, res) => {
         },
     });
 });
-exports.default = router;
+export default router;

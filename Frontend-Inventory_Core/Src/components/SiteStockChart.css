@@ -1,26 +1,27 @@
 .site-stock-card {
   display: grid;
-  gap: 8px;
+  gap: 10px;
 }
 
 .site-stock-total {
   display: grid;
   justify-items: end;
-  gap: 1px;
+  gap: 2px;
   white-space: nowrap;
 }
 
 .site-stock-total span {
-  color: #64757e;
-  font-size: 10px;
-  font-weight: 650;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
 .site-stock-total strong {
-  color: #173c4a;
-  font-size: 21px;
+  color: #f8fafc;
+  font-family: 'Spline Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 20px;
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
 }
@@ -38,14 +39,14 @@
 
 .site-stock-table th,
 .site-stock-table td {
-  padding: 5px 8px;
-  border-bottom: 1px solid #e8edef;
+  padding: 6px 8px;
+  border-bottom: 1px solid #334155;
 }
 
 .site-stock-table thead th {
-  color: #61727b;
-  font-size: 10px;
-  font-weight: 650;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.04em;
   text-align: left;
   text-transform: uppercase;
@@ -64,8 +65,8 @@
 }
 
 .site-stock-table tbody th {
-  color: #253b44;
-  font-weight: 600;
+  color: #f8fafc;
+  font-weight: 500;
   text-align: left;
 }
 
@@ -73,22 +74,23 @@
   display: inline-block;
   min-width: 34px;
   margin-right: 7px;
-  color: #235d6a;
+  color: #818cf8;
+  font-family: 'Spline Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .site-stock-name {
-  color: #435760;
+  color: #cbd5e1;
   font-weight: 500;
 }
 
 .site-stock-track {
   width: 100%;
-  height: 11px;
+  height: 10px;
   overflow: hidden;
-  border-radius: 6px;
-  background: #edf2f4;
+  border-radius: 9999px;
+  background: #1e293b;
 }
 
 .site-stock-bar {
@@ -96,22 +98,24 @@
   min-width: 2px;
   height: 100%;
   border-radius: inherit;
-  background: #4b8994;
+  background: #818cf8;
 }
 
 .site-stock-bar.central {
-  background: #235d6a;
+  background: #2563eb;
 }
 
 .site-stock-number {
-  color: #2b414a;
+  color: #f8fafc;
+  font-family: 'Spline Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }
 
 .site-stock-share {
-  color: #657780;
+  color: #94a3b8;
+  font-family: 'Spline Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @media (max-width: 640px) {

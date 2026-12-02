@@ -1,16 +1,11 @@
-"use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-Object.defineProperty(exports, "__esModule", { value: true });
-const express_1 = require("express");
-const bcryptjs_1 = __importDefault(require("bcryptjs"));
-const zod_1 = require("zod");
-const db_1 = require("../../config/db");
-const auth_1 = require("../../middleware/auth");
-const router = (0, express_1.Router)();
-router.use(auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR'));
-const uuidParamSchema = zod_1.z.string().uuid();
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { pgPool } from '../../config/db';
+import { requireAuth, requireRoles } from '../../middleware/auth';
+const router = Router();
+router.use(requireAuth, requireRoles('ADMINISTRATOR'));
+const uuidParamSchema = z.string().uuid();
 const USER_ROLES = [
     'ADMINISTRATOR',
     'CENTRAL_STORE',
@@ -45,7 +40,7 @@ const SITE_SELECT = `
 let ensureCityColumnPromise = null;
 async function ensureSiteCityColumn() {
     if (!ensureCityColumnPromise) {
-        ensureCityColumnPromise = db_1.pgPool
+        ensureCityColumnPromise = pgPool
             .query(`ALTER TABLE sites ADD COLUMN IF NOT EXISTS city VARCHAR(120)`)
             .then(() => undefined)
             .catch((err) => {
@@ -65,28 +60,28 @@ function getPgErrorCode(err) {
 // ============================================================================
 // Products / Models CRUD & Discontinuation
 // ============================================================================
-const createProductSchema = zod_1.z.object({
-    sku: zod_1.z.string().trim().min(1, 'SKU is required').max(80),
-    brand: zod_1.z.string().trim().min(1, 'Brand is required').max(100),
-    category: zod_1.z.string().trim().min(1, 'Category is required').max(80),
-    modelName: zod_1.z.string().trim().min(1, 'Model name is required').max(160),
-    variantSpec: zod_1.z.string().trim().max(160).nullable().optional(),
-    hsnCode: zod_1.z.string().trim().max(32).nullable().optional(),
-    mrp: zod_1.z.number().nonnegative().nullable().optional(),
-    isSerialized: zod_1.z.boolean().default(true),
-    isDiscontinued: zod_1.z.boolean().default(false),
+const createProductSchema = z.object({
+    sku: z.string().trim().min(1, 'SKU is required').max(80),
+    brand: z.string().trim().min(1, 'Brand is required').max(100),
+    category: z.string().trim().min(1, 'Category is required').max(80),
+    modelName: z.string().trim().min(1, 'Model name is required').max(160),
+    variantSpec: z.string().trim().max(160).nullable().optional(),
+    hsnCode: z.string().trim().max(32).nullable().optional(),
+    mrp: z.number().nonnegative().nullable().optional(),
+    isSerialized: z.boolean().default(true),
+    isDiscontinued: z.boolean().default(false),
 });
-const updateProductSchema = zod_1.z
+const updateProductSchema = z
     .object({
-    sku: zod_1.z.string().trim().min(1).max(80).optional(),
-    brand: zod_1.z.string().trim().min(1).max(100).optional(),
-    category: zod_1.z.string().trim().min(1).max(80).optional(),
-    modelName: zod_1.z.string().trim().min(1).max(160).optional(),
-    variantSpec: zod_1.z.string().trim().max(160).nullable().optional(),
-    hsnCode: zod_1.z.string().trim().max(32).nullable().optional(),
-    mrp: zod_1.z.number().nonnegative().nullable().optional(),
-    isSerialized: zod_1.z.boolean().optional(),
-    isDiscontinued: zod_1.z.boolean().optional(),
+    sku: z.string().trim().min(1).max(80).optional(),
+    brand: z.string().trim().min(1).max(100).optional(),
+    category: z.string().trim().min(1).max(80).optional(),
+    modelName: z.string().trim().min(1).max(160).optional(),
+    variantSpec: z.string().trim().max(160).nullable().optional(),
+    hsnCode: z.string().trim().max(32).nullable().optional(),
+    mrp: z.number().nonnegative().nullable().optional(),
+    isSerialized: z.boolean().optional(),
+    isDiscontinued: z.boolean().optional(),
 })
     .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided to update a product',
@@ -96,7 +91,7 @@ router.get('/products', async (req, res) => {
     const search = String(req.query.search || '').trim();
     try {
         const { rows } = search
-            ? await db_1.pgPool.query(`SELECT ${PRODUCT_SELECT}
+            ? await pgPool.query(`SELECT ${PRODUCT_SELECT}
            FROM products
            WHERE company_id = $1
              AND (
@@ -107,7 +102,7 @@ router.get('/products', async (req, res) => {
                OR COALESCE(variant_spec, '') ILIKE $2
              )
            ORDER BY is_discontinued ASC, brand ASC, model_name ASC`, [companyId, `%${search}%`])
-            : await db_1.pgPool.query(`SELECT ${PRODUCT_SELECT}
+            : await pgPool.query(`SELECT ${PRODUCT_SELECT}
            FROM products
            WHERE company_id = $1
            ORDER BY is_discontinued ASC, brand ASC, model_name ASC`, [companyId]);
@@ -129,7 +124,7 @@ router.post('/products', async (req, res) => {
     const companyId = req.auth.companyId;
     const { sku, brand, category, modelName, variantSpec, hsnCode, mrp, isSerialized, isDiscontinued, } = parsed.data;
     try {
-        const { rows } = await db_1.pgPool.query(`INSERT INTO products (
+        const { rows } = await pgPool.query(`INSERT INTO products (
          company_id, sku, brand, category, model_name, variant_spec,
          hsn_code, mrp, is_serialized, is_discontinued
        )
@@ -201,7 +196,7 @@ router.patch('/products/:id', async (req, res) => {
         pushField('is_discontinued', data.isDiscontinued);
     assignments.push('updated_at = NOW()');
     try {
-        const result = await db_1.pgPool.query(`UPDATE products
+        const result = await pgPool.query(`UPDATE products
        SET ${assignments.join(', ')}
        WHERE id = $1 AND company_id = $2
        RETURNING ${PRODUCT_SELECT}`, values);
@@ -222,20 +217,20 @@ router.patch('/products/:id', async (req, res) => {
 // ============================================================================
 // Sites CRUD
 // ============================================================================
-const createSiteSchema = zod_1.z.object({
-    code: zod_1.z.string().trim().min(1, 'Site code is required').max(32),
-    name: zod_1.z.string().trim().min(1, 'Site name is required').max(160),
-    siteType: zod_1.z.enum(['CENTRAL', 'STORE']),
-    city: zod_1.z.string().trim().max(120).nullable().optional(),
-    isActive: zod_1.z.boolean().default(true),
+const createSiteSchema = z.object({
+    code: z.string().trim().min(1, 'Site code is required').max(32),
+    name: z.string().trim().min(1, 'Site name is required').max(160),
+    siteType: z.enum(['CENTRAL', 'STORE']),
+    city: z.string().trim().max(120).nullable().optional(),
+    isActive: z.boolean().default(true),
 });
-const updateSiteSchema = zod_1.z
+const updateSiteSchema = z
     .object({
-    code: zod_1.z.string().trim().min(1).max(32).optional(),
-    name: zod_1.z.string().trim().min(1).max(160).optional(),
-    siteType: zod_1.z.enum(['CENTRAL', 'STORE']).optional(),
-    city: zod_1.z.string().trim().max(120).nullable().optional(),
-    isActive: zod_1.z.boolean().optional(),
+    code: z.string().trim().min(1).max(32).optional(),
+    name: z.string().trim().min(1).max(160).optional(),
+    siteType: z.enum(['CENTRAL', 'STORE']).optional(),
+    city: z.string().trim().max(120).nullable().optional(),
+    isActive: z.boolean().optional(),
 })
     .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided to update a site',
@@ -244,7 +239,7 @@ router.get('/sites', async (req, res) => {
     const companyId = req.auth.companyId;
     try {
         await ensureSiteCityColumn();
-        const { rows } = await db_1.pgPool.query(`SELECT ${SITE_SELECT}
+        const { rows } = await pgPool.query(`SELECT ${SITE_SELECT}
        FROM sites
        WHERE company_id = $1
        ORDER BY site_type ASC, code ASC`, [companyId]);
@@ -267,7 +262,7 @@ router.post('/sites', async (req, res) => {
     const { code, name, siteType, city, isActive } = parsed.data;
     try {
         await ensureSiteCityColumn();
-        const { rows } = await db_1.pgPool.query(`INSERT INTO sites (company_id, code, name, site_type, city, is_active)
+        const { rows } = await pgPool.query(`INSERT INTO sites (company_id, code, name, site_type, city, is_active)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING ${SITE_SELECT}`, [companyId, code.toUpperCase(), name, siteType, city || null, isActive]);
         res.status(201).json({ item: rows[0] });
@@ -317,7 +312,7 @@ router.patch('/sites/:id', async (req, res) => {
         pushField('is_active', data.isActive);
     try {
         await ensureSiteCityColumn();
-        const result = await db_1.pgPool.query(`UPDATE sites
+        const result = await pgPool.query(`UPDATE sites
        SET ${assignments.join(', ')}
        WHERE id = $1 AND company_id = $2
        RETURNING ${SITE_SELECT}`, values);
@@ -338,26 +333,26 @@ router.patch('/sites/:id', async (req, res) => {
 // ============================================================================
 // Users & Site Assignments
 // ============================================================================
-const createUserSchema = zod_1.z.object({
-    fullName: zod_1.z.string().trim().min(1, 'Full name is required').max(160),
-    email: zod_1.z.string().trim().email('Valid email is required').max(180),
-    password: zod_1.z.string().min(6, 'Password must be at least 6 characters').max(128),
-    role: zod_1.z.enum(USER_ROLES),
-    assignedSiteIds: zod_1.z.array(zod_1.z.string().uuid()).default([]),
-    isActive: zod_1.z.boolean().default(true),
+const createUserSchema = z.object({
+    fullName: z.string().trim().min(1, 'Full name is required').max(160),
+    email: z.string().trim().email('Valid email is required').max(180),
+    password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+    role: z.enum(USER_ROLES),
+    assignedSiteIds: z.array(z.string().uuid()).default([]),
+    isActive: z.boolean().default(true),
 });
-const updateUserStatusSchema = zod_1.z.object({
-    isActive: zod_1.z.boolean(),
+const updateUserStatusSchema = z.object({
+    isActive: z.boolean(),
 });
-const updateUserSitesSchema = zod_1.z.object({
-    assignedSiteIds: zod_1.z.array(zod_1.z.string().uuid()),
+const updateUserSitesSchema = z.object({
+    assignedSiteIds: z.array(z.string().uuid()),
 });
 async function fetchUserWithSites(companyId, userId) {
     const params = [companyId];
     const userFilter = userId ? `AND u.id = $2` : '';
     if (userId)
         params.push(userId);
-    const { rows } = await db_1.pgPool.query(`SELECT u.id,
+    const { rows } = await pgPool.query(`SELECT u.id,
             u.full_name AS "fullName",
             u.email,
             u.role,
@@ -397,7 +392,7 @@ router.post('/users', async (req, res) => {
     const companyId = req.auth.companyId;
     const { fullName, email, password, role, isActive } = parsed.data;
     const uniqueSiteIds = Array.from(new Set(parsed.data.assignedSiteIds));
-    const client = await db_1.pgPool.connect();
+    const client = await pgPool.connect();
     try {
         await client.query('BEGIN');
         if (uniqueSiteIds.length > 0) {
@@ -408,7 +403,7 @@ router.post('/users', async (req, res) => {
                 return;
             }
         }
-        const passwordHash = await bcryptjs_1.default.hash(password, 10);
+        const passwordHash = await bcrypt.hash(password, 10);
         const insUser = await client.query(`INSERT INTO users (company_id, email, full_name, password_hash, role, is_active)
        VALUES ($1, LOWER($2), $3, $4, $5, $6)
        RETURNING id`, [companyId, email, fullName, passwordHash, role, isActive]);
@@ -452,7 +447,7 @@ router.patch('/users/:id/status', async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pgPool.query(`UPDATE users
+        const result = await pgPool.query(`UPDATE users
        SET is_active = $1, updated_at = NOW()
        WHERE id = $2 AND company_id = $3
        RETURNING id`, [isActive, targetUserId, companyId]);
@@ -484,7 +479,7 @@ router.put('/users/:id/sites', async (req, res) => {
     const companyId = req.auth.companyId;
     const targetUserId = idParsed.data;
     const uniqueSiteIds = Array.from(new Set(parsed.data.assignedSiteIds));
-    const client = await db_1.pgPool.connect();
+    const client = await pgPool.connect();
     try {
         await client.query('BEGIN');
         const userCheck = await client.query(`SELECT id FROM users WHERE id = $1 AND company_id = $2 FOR UPDATE`, [targetUserId, companyId]);
@@ -519,4 +514,4 @@ router.put('/users/:id/sites', async (req, res) => {
         client.release();
     }
 });
-exports.default = router;
+export default router;

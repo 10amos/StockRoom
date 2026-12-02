@@ -1,26 +1,25 @@
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-const express_1 = require("express");
-const zod_1 = require("zod");
-const db_1 = require("../../config/db");
-const auth_1 = require("../../middleware/auth");
-const imei_1 = require("../../utils/imei");
-const router = (0, express_1.Router)();
-const unitInputSchema = zod_1.z.object({
-    imeiPrimary: zod_1.z.string().trim().min(1).optional(),
-    imeiSecondary: zod_1.z.string().trim().min(1).optional(),
-    serialNumber: zod_1.z.string().trim().min(1).optional(),
+import { Router } from 'express';
+import { z } from 'zod';
+import { pgPool } from '../../config/db';
+import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
+import { isValidImei15 } from '../../utils/imei';
+import { emitStockUpdated } from '../../realtime/socket';
+const router = Router();
+const unitInputSchema = z.object({
+    imeiPrimary: z.string().trim().min(1).optional(),
+    imeiSecondary: z.string().trim().min(1).optional(),
+    serialNumber: z.string().trim().min(1).optional(),
 });
-const receiptSchema = zod_1.z.object({
-    poId: zod_1.z.string().uuid(),
-    productId: zod_1.z.string().uuid(),
-    quantity: zod_1.z.number().int().positive(),
-    units: zod_1.z.array(unitInputSchema).optional(),
-    distributorList: zod_1.z.array(zod_1.z.string().trim()).optional(),
+const receiptSchema = z.object({
+    poId: z.string().uuid(),
+    productId: z.string().uuid(),
+    quantity: z.number().int().positive(),
+    units: z.array(unitInputSchema).optional(),
+    distributorList: z.array(z.string().trim()).optional(),
 });
-router.get('/purchase-orders', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE'), async (req, res) => {
+router.get('/purchase-orders', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), async (req, res) => {
     const auth = req.auth;
-    const { rows } = await db_1.pgPool.query(`SELECT po.id, po.po_number AS "poNumber",
+    const { rows } = await pgPool.query(`SELECT po.id, po.po_number AS "poNumber",
             po.supplier_name AS "supplierName", po.status,
             po.site_id AS "siteId", s.code AS "siteCode", s.name AS "siteName",
             COALESCE(
@@ -50,7 +49,7 @@ router.get('/purchase-orders', auth_1.requireAuth, (0, auth_1.requireRoles)('ADM
      ORDER BY po.created_at DESC, po.po_number`, [auth.companyId, auth.assignedSiteIds, auth.role === 'ADMINISTRATOR']);
     res.json({ items: rows });
 });
-router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE'), async (req, res) => {
+router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), async (req, res) => {
     const parsed = receiptSchema.safeParse(req.body);
     if (!parsed.success) {
         res.status(400).json({ error: 'Invalid receipt payload', details: parsed.error.flatten() });
@@ -58,7 +57,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', '
     }
     const { poId, productId, quantity, units = [], distributorList } = parsed.data;
     const { companyId, userId } = req.auth;
-    const client = await db_1.pgPool.connect();
+    const client = await pgPool.connect();
     try {
         await client.query('BEGIN');
         const poRes = await client.query(`SELECT po.id, po.site_id, po.po_number, pol.id AS line_id, pol.ordered_qty, pol.received_qty,
@@ -74,7 +73,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', '
             return;
         }
         const line = poRes.rows[0];
-        if (!(0, auth_1.assertSiteAccess)(req.auth, line.site_id)) {
+        if (!assertSiteAccess(req.auth, line.site_id)) {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized for destination site' });
             return;
@@ -112,7 +111,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', '
             let needsCorrection = false;
             let correctionReason = null;
             if (line.category === 'MOBILE' || u.imeiPrimary) {
-                if (!u.imeiPrimary || !(0, imei_1.isValidImei15)(u.imeiPrimary)) {
+                if (!u.imeiPrimary || !isValidImei15(u.imeiPrimary)) {
                     needsCorrection = true;
                     correctionReason = 'IMEI failed 15-digit check-digit validation';
                 }
@@ -152,6 +151,13 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', '
         await client.query('UPDATE po_lines SET received_qty = $1 WHERE id = $2', [newReceived, line.line_id]);
         await client.query(`UPDATE purchase_orders SET status = CASE WHEN $1 = $2 THEN 'CLOSED' ELSE 'PARTIAL' END WHERE id = $3`, [newReceived, line.ordered_qty, poId]);
         await client.query('COMMIT');
+        emitStockUpdated(companyId, {
+            source: 'receipt',
+            productId,
+            siteId: line.site_id,
+            quantityDelta: quantity,
+            referenceNo: line.po_number,
+        });
         // Optional R29 distributor list reconciliation
         let reconciliation = undefined;
         if (distributorList && distributorList.length > 0) {
@@ -181,4 +187,4 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', '
         client.release();
     }
 });
-exports.default = router;
+export default router;
