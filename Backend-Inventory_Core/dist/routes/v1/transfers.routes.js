@@ -1,29 +1,34 @@
-import { Router } from 'express';
-import { z } from 'zod';
-import { pgPool } from '../../config/db';
-import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
-import { withRedisLock } from '../../utils/lock';
-import { emitStockUpdated, emitTransferUpdated } from '../../realtime/socket';
-const router = Router();
-router.get('/sites', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
-    const { rows } = await pgPool.query(`SELECT id, code, name, site_type AS "siteType"
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const zod_1 = require("zod");
+const db_1 = require("../../config/db");
+const auth_1 = require("../../middleware/auth");
+const lock_1 = require("../../utils/lock");
+const socket_1 = require("../../realtime/socket");
+const movement_ledger_service_1 = require("../../services/movement-ledger.service");
+const router = (0, express_1.Router)();
+router.get('/sites', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+    const { companyId, role, assignedSiteIds } = req.auth;
+    const { rows } = await db_1.pgPool.query(`SELECT id, code, name, site_type AS "siteType"
      FROM sites
      WHERE company_id = $1 AND is_active = TRUE
-     ORDER BY site_type, code`, [req.auth.companyId]);
+       AND ($3::boolean OR id = ANY($2::uuid[]))
+     ORDER BY site_type, code`, [companyId, assignedSiteIds, role === 'ADMINISTRATOR' || role === 'CENTRAL_STORE']);
     res.json({ items: rows });
 });
-router.get('/available-units', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+router.get('/available-units', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
     const siteId = String(req.query.siteId || '');
     const productId = String(req.query.productId || '');
     if (!siteId) {
         res.status(400).json({ error: 'siteId query parameter is required' });
         return;
     }
-    if (!assertSiteAccess(req.auth, siteId)) {
+    if (!(0, auth_1.assertSiteAccess)(req.auth, siteId)) {
         res.status(403).json({ error: 'Not authorized for origin site' });
         return;
     }
-    const { rows } = await pgPool.query(`SELECT u.id AS "unitId", u.product_id AS "productId",
+    const { rows } = await db_1.pgPool.query(`SELECT u.id AS "unitId", u.product_id AS "productId",
             u.imei_primary AS "imeiPrimary", u.imei_secondary AS "imeiSecondary",
             u.serial_number AS "serialNumber", p.sku, p.brand, p.model_name AS "modelName"
      FROM inventory_units u
@@ -35,19 +40,19 @@ router.get('/available-units', requireAuth, requireRoles('ADMINISTRATOR', 'CENTR
      ORDER BY p.sku, u.created_at`, [req.auth.companyId, siteId, productId || null]);
     res.json({ items: rows });
 });
-const dispatchSchema = z.object({
-    transferNo: z.string().trim().min(1),
-    fromSiteId: z.string().uuid(),
-    toSiteId: z.string().uuid(),
-    vehicleRef: z.string().trim().optional(),
-    items: z.array(z.object({
-        productId: z.string().uuid(),
-        unitId: z.string().uuid().optional(),
-        quantity: z.number().int().positive().default(1),
+const dispatchSchema = zod_1.z.object({
+    transferNo: zod_1.z.string().trim().min(1),
+    fromSiteId: zod_1.z.string().uuid(),
+    toSiteId: zod_1.z.string().uuid(),
+    vehicleRef: zod_1.z.string().trim().optional(),
+    items: zod_1.z.array(zod_1.z.object({
+        productId: zod_1.z.string().uuid(),
+        unitId: zod_1.z.string().uuid().optional(),
+        quantity: zod_1.z.number().int().positive().default(1),
     })).min(1),
 });
-router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
-    const { rows } = await pgPool.query(`SELECT t.id, t.transfer_no AS "transferNo", t.status,
+router.get('/:id', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+    const { rows } = await db_1.pgPool.query(`SELECT t.id, t.transfer_no AS "transferNo", t.status,
             t.vehicle_ref AS "vehicleRef", t.from_site_id AS "fromSiteId",
             fs.code AS "fromSiteCode", fs.name AS "fromSiteName",
             t.to_site_id AS "toSiteId", ts.code AS "toSiteCode",
@@ -71,7 +76,7 @@ router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', '
         res.status(404).json({ error: 'Transfer not found' });
         return;
     }
-    if (!assertSiteAccess(req.auth, rows[0].toSiteId)) {
+    if (!(0, auth_1.assertSiteAccess)(req.auth, rows[0].toSiteId)) {
         res.status(403).json({ error: 'Not authorized to receive at destination site' });
         return;
     }
@@ -94,7 +99,7 @@ router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', '
     }));
     res.json({ transfer, items });
 });
-router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
     const parsed = dispatchSchema.safeParse(req.body);
     if (!parsed.success) {
         res.status(400).json({ error: 'Invalid transfer payload', details: parsed.error.flatten() });
@@ -106,7 +111,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
         res.status(400).json({ error: 'Origin and destination sites must differ' });
         return;
     }
-    if (!assertSiteAccess(req.auth, fromSiteId)) {
+    if (!(0, auth_1.assertSiteAccess)(req.auth, fromSiteId)) {
         res.status(403).json({ error: 'Not authorized to dispatch from origin site' });
         return;
     }
@@ -115,7 +120,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
         .map((i) => `lock:unit:${companyId}:${i.unitId}`)
         .sort();
     const executeDispatch = async () => {
-        const client = await pgPool.connect();
+        const client = await db_1.pgPool.connect();
         try {
             await client.query('BEGIN');
             const trRes = await client.query(`INSERT INTO transfers (company_id, transfer_no, from_site_id, to_site_id, vehicle_ref, status, dispatched_by)
@@ -140,6 +145,18 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
              VALUES ($1, $2, $3, 1)`, [transfer.id, item.productId, unit.id]);
                     await client.query(`INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, reason, actor_user_id)
              VALUES ($1, $2, $3, 'IN_TRANSIT', $4, $5, $6)`, [companyId, unit.id, unit.status, fromSiteId, `Dispatched on transfer ${transferNo}`, userId]);
+                    await (0, movement_ledger_service_1.appendMovement)(client, {
+                        companyId,
+                        siteId: fromSiteId,
+                        productId: item.productId,
+                        movementType: 'TRANSFER_OUT',
+                        stockStatus: unit.status === 'DEMO' || unit.status === 'OPEN_BOX' ? unit.status : 'SEALED',
+                        deltaQty: -1,
+                        unitId: unit.id,
+                        actorUserId: userId,
+                        referenceType: 'TRANSFER',
+                        referenceId: transferNo,
+                    });
                 }
                 else {
                     // Quantity-tracked item deduction
@@ -155,18 +172,29 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
                company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
                reason_code, reference_no, actor_user_id
              ) VALUES ($1, $2, $3, 'TRANSFER_OUT', $4, $5, 'TRANSFER_DISPATCH', $6, $7)`, [companyId, item.productId, fromSiteId, -item.quantity, newBal, transferNo, userId]);
+                    await (0, movement_ledger_service_1.appendMovement)(client, {
+                        companyId,
+                        siteId: fromSiteId,
+                        productId: item.productId,
+                        movementType: 'TRANSFER_OUT',
+                        stockStatus: 'SEALED',
+                        deltaQty: -item.quantity,
+                        actorUserId: userId,
+                        referenceType: 'TRANSFER',
+                        referenceId: transferNo,
+                    });
                     await client.query(`INSERT INTO transfer_items (transfer_id, product_id, dispatched_qty) VALUES ($1, $2, $3)`, [transfer.id, item.productId, item.quantity]);
                 }
             }
             await client.query('COMMIT');
-            emitTransferUpdated(companyId, {
+            (0, socket_1.emitTransferUpdated)(companyId, {
                 transferId: transfer.id,
                 transferNo,
                 status: transfer.status,
                 fromSiteId,
                 toSiteId,
             });
-            emitStockUpdated(companyId, {
+            (0, socket_1.emitStockUpdated)(companyId, {
                 source: 'transfer_dispatch',
                 siteId: fromSiteId,
                 referenceNo: transferNo,
@@ -183,7 +211,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
     };
     if (lockKeys.length > 0) {
         try {
-            await withRedisLock(lockKeys[0], 5000, executeDispatch);
+            await (0, lock_1.withRedisLock)(lockKeys[0], 5000, executeDispatch);
         }
         catch (err) {
             res.status(err?.statusCode || 409).json({ error: err?.message || 'Concurrent operation conflict' });
@@ -193,15 +221,15 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
         await executeDispatch();
     }
 });
-const receiveTransferSchema = z.object({
-    managerNote: z.string().trim().optional(),
-    items: z.array(z.object({
-        transferItemId: z.string().uuid(),
-        receivedQty: z.number().int().min(0),
-        discrepancyNote: z.string().trim().optional(),
+const receiveTransferSchema = zod_1.z.object({
+    managerNote: zod_1.z.string().trim().optional(),
+    items: zod_1.z.array(zod_1.z.object({
+        transferItemId: zod_1.z.string().uuid(),
+        receivedQty: zod_1.z.number().int().min(0),
+        discrepancyNote: zod_1.z.string().trim().optional(),
     })).min(1),
 });
-router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+router.post('/:id/receive', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
     const transferId = req.params.id;
     const parsed = receiveTransferSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -210,7 +238,7 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
     }
     const { managerNote, items } = parsed.data;
     const { companyId, userId } = req.auth;
-    const client = await pgPool.connect();
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
         const trRes = await client.query(`SELECT id, transfer_no, to_site_id, status
@@ -221,7 +249,7 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
             return;
         }
         const transfer = trRes.rows[0];
-        if (!assertSiteAccess(req.auth, transfer.to_site_id)) {
+        if (!(0, auth_1.assertSiteAccess)(req.auth, transfer.to_site_id)) {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized to receive at destination site' });
             return;
@@ -248,6 +276,18 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
                 await client.query(`UPDATE inventory_units SET status = 'SEALED', site_id = $1, updated_at = NOW() WHERE id = $2`, [transfer.to_site_id, line.unit_id]);
                 await client.query(`INSERT INTO unit_history (company_id, unit_id, from_status, to_status, to_site_id, reason, actor_user_id)
            VALUES ($1, $2, 'IN_TRANSIT', 'SEALED', $3, $4, $5)`, [companyId, line.unit_id, transfer.to_site_id, `Received transfer ${transfer.transfer_no}`, userId]);
+                await (0, movement_ledger_service_1.appendMovement)(client, {
+                    companyId,
+                    siteId: transfer.to_site_id,
+                    productId: line.product_id,
+                    movementType: 'TRANSFER_IN',
+                    stockStatus: 'SEALED',
+                    deltaQty: 1,
+                    unitId: line.unit_id,
+                    actorUserId: userId,
+                    referenceType: 'TRANSFER',
+                    referenceId: transfer.transfer_no,
+                });
             }
             else if (!line.unit_id && incoming.receivedQty > 0) {
                 const balRes = await client.query(`SELECT COALESCE(running_balance, 0)::int AS bal
@@ -258,6 +298,17 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
              company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
              reason_code, reference_no, actor_user_id
            ) VALUES ($1, $2, $3, 'TRANSFER_IN', $4, $5, 'TRANSFER_RECEIVE', $6, $7)`, [companyId, line.product_id, transfer.to_site_id, incoming.receivedQty, newBal, transfer.transfer_no, userId]);
+                await (0, movement_ledger_service_1.appendMovement)(client, {
+                    companyId,
+                    siteId: transfer.to_site_id,
+                    productId: line.product_id,
+                    movementType: 'TRANSFER_IN',
+                    stockStatus: 'SEALED',
+                    deltaQty: incoming.receivedQty,
+                    actorUserId: userId,
+                    referenceType: 'TRANSFER',
+                    referenceId: transfer.transfer_no,
+                });
             }
         }
         // Business Rule 5: Shortfall cannot be closed without a manager note
@@ -269,13 +320,13 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
         const finalStatus = hasShortfall ? 'PARTIAL_DISCREPANCY' : 'RECEIVED';
         await client.query(`UPDATE transfers SET status = $1, manager_note = $2, received_by = $3, received_at = NOW() WHERE id = $4`, [finalStatus, managerNote || null, userId, transferId]);
         await client.query('COMMIT');
-        emitTransferUpdated(companyId, {
+        (0, socket_1.emitTransferUpdated)(companyId, {
             transferId: transfer.id,
             transferNo: transfer.transfer_no,
             status: finalStatus,
             toSiteId: transfer.to_site_id,
         });
-        emitStockUpdated(companyId, {
+        (0, socket_1.emitStockUpdated)(companyId, {
             source: 'transfer_receive',
             siteId: transfer.to_site_id,
             referenceNo: transfer.transfer_no,
@@ -290,4 +341,4 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
         client.release();
     }
 });
-export default router;
+exports.default = router;

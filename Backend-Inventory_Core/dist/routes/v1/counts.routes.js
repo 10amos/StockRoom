@@ -1,32 +1,35 @@
-import { Router } from 'express';
-import { z } from 'zod';
-import { pgPool } from '../../config/db';
-import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
-import { emitCountEscalated, emitStockUpdated } from '../../realtime/socket';
-const router = Router();
-router.get('/sites', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'STORE_STAFF'), async (req, res) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const zod_1 = require("zod");
+const db_1 = require("../../config/db");
+const auth_1 = require("../../middleware/auth");
+const socket_1 = require("../../realtime/socket");
+const movement_ledger_service_1 = require("../../services/movement-ledger.service");
+const router = (0, express_1.Router)();
+router.get('/sites', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'STORE_STAFF'), async (req, res) => {
     const auth = req.auth;
-    const { rows } = await pgPool.query(`SELECT id, code, name, site_type AS "siteType"
+    const { rows } = await db_1.pgPool.query(`SELECT id, code, name, site_type AS "siteType"
      FROM sites
      WHERE company_id = $1 AND is_active = TRUE
        AND ($3::boolean OR id = ANY($2::uuid[]))
      ORDER BY site_type, code`, [auth.companyId, auth.assignedSiteIds, auth.role === 'ADMINISTRATOR']);
     res.json({ items: rows });
 });
-const createCountSchema = z.object({
-    siteId: z.string().uuid(),
-    scopeLabel: z.string().trim().min(1),
-    lines: z.array(z.object({
-        productId: z.string().uuid(),
-        scannedIdentifier: z.string().trim().optional(),
-        countedQty: z.number().int().min(0),
-        adjustmentReason: z
+const createCountSchema = zod_1.z.object({
+    siteId: zod_1.z.string().uuid(),
+    scopeLabel: zod_1.z.string().trim().min(1),
+    lines: zod_1.z.array(zod_1.z.object({
+        productId: zod_1.z.string().uuid(),
+        scannedIdentifier: zod_1.z.string().trim().optional(),
+        countedQty: zod_1.z.number().int().min(0),
+        adjustmentReason: zod_1.z
             .enum(['DAMAGED', 'THEFT_SUSPECTED', 'MISCOUNT', 'FOUND', 'WRONG_UNIT_RECEIVED', 'OTHER'])
             .optional(),
-        reasonNote: z.string().trim().optional(),
+        reasonNote: zod_1.z.string().trim().optional(),
     })).min(1),
 });
-router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'STORE_STAFF'), async (req, res) => {
+router.post('/', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'STORE_STAFF'), async (req, res) => {
     const parsed = createCountSchema.safeParse(req.body);
     if (!parsed.success) {
         res.status(400).json({ error: 'Invalid count payload', details: parsed.error.flatten() });
@@ -34,11 +37,11 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
     }
     const { siteId, scopeLabel, lines } = parsed.data;
     const { companyId, userId } = req.auth;
-    if (!assertSiteAccess(req.auth, siteId)) {
+    if (!(0, auth_1.assertSiteAccess)(req.auth, siteId)) {
         res.status(403).json({ error: 'Not authorized for this site' });
         return;
     }
-    const client = await pgPool.connect();
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
         let requiresEscalation = false;
@@ -83,7 +86,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
         await client.query('UPDATE stock_counts SET requires_escalation = $1 WHERE id = $2', [requiresEscalation, countId]);
         await client.query('COMMIT');
         if (requiresEscalation) {
-            emitCountEscalated(companyId, {
+            (0, socket_1.emitCountEscalated)(companyId, {
                 countId,
                 siteId,
                 scopeLabel,
@@ -106,10 +109,10 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
         client.release();
     }
 });
-router.post('/:id/approve', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+router.post('/:id/approve', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
     const countId = req.params.id;
     const { companyId, userId, role } = req.auth;
-    const client = await pgPool.connect();
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
         const cRes = await client.query(`SELECT id, site_id, status, requires_escalation
@@ -133,7 +136,7 @@ router.post('/:id/approve', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
             });
             return;
         }
-        if (!assertSiteAccess(req.auth, count.site_id) && role !== 'CENTRAL_STORE') {
+        if (!(0, auth_1.assertSiteAccess)(req.auth, count.site_id) && role !== 'CENTRAL_STORE') {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized for this site' });
             return;
@@ -164,16 +167,28 @@ router.post('/:id/approve', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
                 countId,
                 userId,
             ]);
+            await (0, movement_ledger_service_1.appendMovement)(client, {
+                companyId,
+                siteId: count.site_id,
+                productId: line.product_id,
+                movementType: 'COUNT_ADJUSTMENT',
+                stockStatus: 'SEALED',
+                deltaQty: delta,
+                actorUserId: userId,
+                referenceType: 'STOCK_COUNT',
+                referenceId: String(countId),
+                notes: line.reason_note || line.adjustment_reason || null,
+            });
         }
         await client.query(`UPDATE stock_counts SET status = 'APPROVED', approved_by = $1, approved_at = NOW() WHERE id = $2`, [userId, countId]);
         await client.query('COMMIT');
-        emitStockUpdated(companyId, {
+        (0, socket_1.emitStockUpdated)(companyId, {
             source: 'count_approve',
             siteId: count.site_id,
             referenceNo: String(countId),
         });
         if (count.requires_escalation) {
-            emitCountEscalated(companyId, {
+            (0, socket_1.emitCountEscalated)(companyId, {
                 countId: String(countId),
                 siteId: count.site_id,
                 status: 'APPROVED',
@@ -190,4 +205,4 @@ router.post('/:id/approve', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
         client.release();
     }
 });
-export default router;
+exports.default = router;

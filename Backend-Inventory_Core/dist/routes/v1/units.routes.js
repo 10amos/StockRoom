@@ -1,13 +1,16 @@
-import { Router } from 'express';
-import { z } from 'zod';
-import { pgPool } from '../../config/db';
-import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
-import { withRedisLock } from '../../utils/lock';
-import { emitUnitStatusChanged } from '../../realtime/socket';
-const router = Router();
-router.get('/service-centre', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'SERVICE_RETURNS', 'STORE_MANAGER'), async (req, res) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const zod_1 = require("zod");
+const db_1 = require("../../config/db");
+const auth_1 = require("../../middleware/auth");
+const lock_1 = require("../../utils/lock");
+const socket_1 = require("../../realtime/socket");
+const movement_ledger_service_1 = require("../../services/movement-ledger.service");
+const router = (0, express_1.Router)();
+router.get('/service-centre', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'SERVICE_RETURNS', 'STORE_MANAGER'), async (req, res) => {
     const auth = req.auth;
-    const { rows } = await pgPool.query(`SELECT u.id AS "unitId", u.product_id AS "productId",
+    const { rows } = await db_1.pgPool.query(`SELECT u.id AS "unitId", u.product_id AS "productId",
             u.imei_primary AS "imeiPrimary", u.imei_secondary AS "imeiSecondary",
             u.serial_number AS "serialNumber", p.sku, p.brand,
             p.model_name AS "modelName", p.variant_spec AS "variantSpec",
@@ -36,12 +39,12 @@ router.get('/service-centre', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRA
         : 14;
     res.json({ items: rows, turnaroundThresholdDays });
 });
-router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'SERVICE_RETURNS'), async (req, res) => {
+router.post('/:id/mark-faulty', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'SERVICE_RETURNS'), async (req, res) => {
     const { companyId, userId } = req.auth;
-    const client = await pgPool.connect();
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
-        const unitRes = await client.query(`SELECT id, site_id, status FROM inventory_units
+        const unitRes = await client.query(`SELECT id, product_id, site_id, status FROM inventory_units
        WHERE id = $1 AND company_id = $2 FOR UPDATE`, [req.params.id, companyId]);
         if (unitRes.rowCount === 0) {
             await client.query('ROLLBACK');
@@ -49,7 +52,7 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
             return;
         }
         const unit = unitRes.rows[0];
-        if (!unit.site_id || !assertSiteAccess(req.auth, unit.site_id)) {
+        if (!unit.site_id || !(0, auth_1.assertSiteAccess)(req.auth, unit.site_id)) {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized for unit site' });
             return;
@@ -62,8 +65,34 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
         await client.query(`UPDATE inventory_units SET status = 'FAULTY', updated_at = NOW() WHERE id = $1`, [unit.id]);
         await client.query(`INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, to_site_id, reason, actor_user_id)
        VALUES ($1, $2, $3, 'FAULTY', $4, $4, $5, $6)`, [companyId, unit.id, unit.status, unit.site_id, 'Marked faulty for service assessment', userId]);
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'FAULTY_MARK',
+            stockStatus: unit.status,
+            deltaQty: -1,
+            unitId: unit.id,
+            actorUserId: userId,
+            referenceType: 'UNIT_LIFECYCLE',
+            referenceId: unit.id,
+            notes: 'Marked faulty for service assessment',
+        });
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'FAULTY_MARK',
+            stockStatus: 'FAULTY',
+            deltaQty: 1,
+            unitId: unit.id,
+            actorUserId: userId,
+            referenceType: 'UNIT_LIFECYCLE',
+            referenceId: unit.id,
+            notes: 'Marked faulty for service assessment',
+        });
         await client.query('COMMIT');
-        emitUnitStatusChanged(companyId, {
+        (0, socket_1.emitUnitStatusChanged)(companyId, {
             unitId: unit.id,
             status: 'FAULTY',
             previousStatus: unit.status,
@@ -79,10 +108,10 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
         client.release();
     }
 });
-router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'SERVICE_RETURNS'), async (req, res) => {
-    const schema = z.object({
-        serviceCentreName: z.string().trim().min(2),
-        jobSheetNumber: z.string().trim().min(1),
+router.post('/:id/send-to-service-centre', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'SERVICE_RETURNS'), async (req, res) => {
+    const schema = zod_1.z.object({
+        serviceCentreName: zod_1.z.string().trim().min(2),
+        jobSheetNumber: zod_1.z.string().trim().min(1),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -90,10 +119,10 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
         return;
     }
     const { companyId, userId } = req.auth;
-    const client = await pgPool.connect();
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
-        const unitRes = await client.query(`SELECT id, site_id, status FROM inventory_units
+        const unitRes = await client.query(`SELECT id, product_id, site_id, status FROM inventory_units
        WHERE id = $1 AND company_id = $2 FOR UPDATE`, [req.params.id, companyId]);
         if (unitRes.rowCount === 0) {
             await client.query('ROLLBACK');
@@ -101,7 +130,7 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
             return;
         }
         const unit = unitRes.rows[0];
-        if (!unit.site_id || !assertSiteAccess(req.auth, unit.site_id)) {
+        if (!unit.site_id || !(0, auth_1.assertSiteAccess)(req.auth, unit.site_id)) {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized for unit site' });
             return;
@@ -126,8 +155,21 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
             }),
             userId,
         ]);
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'SERVICE_OUT',
+            stockStatus: 'FAULTY',
+            deltaQty: -1,
+            unitId: unit.id,
+            actorUserId: userId,
+            referenceType: 'SERVICE_CENTRE',
+            referenceId: parsed.data.jobSheetNumber || unit.id,
+            notes: `Sent to service centre ${parsed.data.serviceCentreName}`,
+        });
         await client.query('COMMIT');
-        emitUnitStatusChanged(companyId, {
+        (0, socket_1.emitUnitStatusChanged)(companyId, {
             unitId: unit.id,
             status: 'AT_SERVICE_CENTRE',
             previousStatus: 'FAULTY',
@@ -143,11 +185,11 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
         client.release();
     }
 });
-router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'SERVICE_RETURNS'), async (req, res) => {
-    const schema = z.object({
-        imeiPrimary: z.string().trim().min(1).optional(),
-        imeiSecondary: z.string().trim().min(1).optional(),
-        serialNumber: z.string().trim().min(1).optional(),
+router.post('/:id/brand-replacement', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'CENTRAL_STORE', 'SERVICE_RETURNS'), async (req, res) => {
+    const schema = zod_1.z.object({
+        imeiPrimary: zod_1.z.string().trim().min(1).optional(),
+        imeiSecondary: zod_1.z.string().trim().min(1).optional(),
+        serialNumber: zod_1.z.string().trim().min(1).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success || (!parsed.data.imeiPrimary && !parsed.data.imeiSecondary && !parsed.data.serialNumber)) {
@@ -155,7 +197,7 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
         return;
     }
     const { companyId, userId } = req.auth;
-    const client = await pgPool.connect();
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
         const unitRes = await client.query(`SELECT id, product_id, status FROM inventory_units
@@ -180,7 +222,7 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
             res.status(409).json({ error: 'Original site could not be determined for the replacement unit' });
             return;
         }
-        if (!assertSiteAccess(req.auth, returnSiteId)) {
+        if (!(0, auth_1.assertSiteAccess)(req.auth, returnSiteId)) {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized for the original unit site' });
             return;
@@ -218,8 +260,21 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
             JSON.stringify({ replacesUnitId: original.id }),
             userId,
         ]);
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: returnSiteId,
+            productId: original.product_id,
+            movementType: 'REPLACEMENT_IN',
+            stockStatus: 'SEALED',
+            deltaQty: 1,
+            unitId: replacementUnitId,
+            actorUserId: userId,
+            referenceType: 'BRAND_REPLACEMENT',
+            referenceId: original.id,
+            notes: `Brand replacement for unit ${original.id}`,
+        });
         await client.query('COMMIT');
-        emitUnitStatusChanged(companyId, {
+        (0, socket_1.emitUnitStatusChanged)(companyId, {
             unitId: original.id,
             status: 'RETURNED_TO_BRAND',
             previousStatus: 'AT_SERVICE_CENTRE',
@@ -247,9 +302,9 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
     }
 });
 // GET /api/v1/units/:id/history (R30)
-router.get('/:id/history', requireAuth, async (req, res) => {
+router.get('/:id/history', auth_1.requireAuth, async (req, res) => {
     const companyId = req.auth.companyId;
-    const unitRes = await pgPool.query(`SELECT u.*, p.sku, p.brand, p.model_name, p.variant_spec, s.code AS site_code, s.name AS site_name
+    const unitRes = await db_1.pgPool.query(`SELECT u.*, p.sku, p.brand, p.model_name, p.variant_spec, s.code AS site_code, s.name AS site_name
      FROM inventory_units u
      JOIN products p ON p.id = u.product_id
      LEFT JOIN sites s ON s.id = u.site_id
@@ -258,7 +313,7 @@ router.get('/:id/history', requireAuth, async (req, res) => {
         res.status(404).json({ error: 'Not found' });
         return;
     }
-    const histRes = await pgPool.query(`SELECT h.*, usr.full_name AS actor_name
+    const histRes = await db_1.pgPool.query(`SELECT h.*, usr.full_name AS actor_name
      FROM unit_history h
      LEFT JOIN users usr ON usr.id = h.actor_user_id
      WHERE h.unit_id = $1 AND h.company_id = $2
@@ -266,20 +321,20 @@ router.get('/:id/history', requireAuth, async (req, res) => {
     res.json({ unit: unitRes.rows[0], history: histRes.rows });
 });
 // POST /api/v1/units/:id/mark-demo (R31: Store Manager marks SEALED -> DEMO)
-router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAGER'), async (req, res) => {
+router.post('/:id/mark-demo', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'STORE_MANAGER'), async (req, res) => {
     const { companyId, userId } = req.auth;
-    const unitId = req.params.id;
-    const client = await pgPool.connect();
+    const unitId = String(req.params.id);
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
-        const uRes = await client.query('SELECT id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE', [unitId, companyId]);
+        const uRes = await client.query('SELECT id, product_id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE', [unitId, companyId]);
         if (uRes.rowCount === 0) {
             await client.query('ROLLBACK');
             res.status(404).json({ error: 'Not found' });
             return;
         }
         const unit = uRes.rows[0];
-        if (!unit.site_id || !assertSiteAccess(req.auth, unit.site_id)) {
+        if (!unit.site_id || !(0, auth_1.assertSiteAccess)(req.auth, unit.site_id)) {
             await client.query('ROLLBACK');
             res.status(403).json({ error: 'Not authorized for unit site' });
             return;
@@ -292,8 +347,34 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
         await client.query(`UPDATE inventory_units SET status = 'DEMO', updated_at = NOW() WHERE id = $1`, [unitId]);
         await client.query(`INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, to_site_id, reason, actor_user_id)
        VALUES ($1, $2, 'SEALED', 'DEMO', $3, $3, 'Marked as store demo unit', $4)`, [companyId, unitId, unit.site_id, userId]);
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'DEMO_MARK',
+            stockStatus: 'SEALED',
+            deltaQty: -1,
+            unitId,
+            actorUserId: userId,
+            referenceType: 'UNIT_LIFECYCLE',
+            referenceId: unitId,
+            notes: 'Marked as store demo unit',
+        });
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'DEMO_MARK',
+            stockStatus: 'DEMO',
+            deltaQty: 1,
+            unitId,
+            actorUserId: userId,
+            referenceType: 'UNIT_LIFECYCLE',
+            referenceId: unitId,
+            notes: 'Marked as store demo unit',
+        });
         await client.query('COMMIT');
-        emitUnitStatusChanged(companyId, {
+        (0, socket_1.emitUnitStatusChanged)(companyId, {
             unitId: unit.id,
             status: 'DEMO',
             previousStatus: 'SEALED',
@@ -310,19 +391,19 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
     }
 });
 // POST /api/v1/units/:id/convert-open-box (R33: Admin only converts DEMO -> OPEN_BOX with reason)
-router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'), async (req, res) => {
-    const schema = z.object({ reason: z.string().trim().min(3) });
+router.post('/:id/convert-open-box', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR'), async (req, res) => {
+    const schema = zod_1.z.object({ reason: zod_1.z.string().trim().min(3) });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
         res.status(400).json({ error: 'Reason is required to convert demo unit to open box' });
         return;
     }
     const { companyId, userId } = req.auth;
-    const unitId = req.params.id;
-    const client = await pgPool.connect();
+    const unitId = String(req.params.id);
+    const client = await db_1.pgPool.connect();
     try {
         await client.query('BEGIN');
-        const uRes = await client.query('SELECT id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE', [unitId, companyId]);
+        const uRes = await client.query('SELECT id, product_id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE', [unitId, companyId]);
         if (uRes.rowCount === 0) {
             await client.query('ROLLBACK');
             res.status(404).json({ error: 'Not found' });
@@ -337,8 +418,34 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
         await client.query(`UPDATE inventory_units SET status = 'OPEN_BOX', updated_at = NOW() WHERE id = $1`, [unitId]);
         await client.query(`INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, to_site_id, reason, actor_user_id)
        VALUES ($1, $2, 'DEMO', 'OPEN_BOX', $3, $3, $4, $5)`, [companyId, unitId, unit.site_id, parsed.data.reason, userId]);
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'OPEN_BOX_CONVERT',
+            stockStatus: 'DEMO',
+            deltaQty: -1,
+            unitId,
+            actorUserId: userId,
+            referenceType: 'UNIT_LIFECYCLE',
+            referenceId: unitId,
+            notes: parsed.data.reason,
+        });
+        await (0, movement_ledger_service_1.appendMovement)(client, {
+            companyId,
+            siteId: unit.site_id,
+            productId: unit.product_id,
+            movementType: 'OPEN_BOX_CONVERT',
+            stockStatus: 'OPEN_BOX',
+            deltaQty: 1,
+            unitId,
+            actorUserId: userId,
+            referenceType: 'UNIT_LIFECYCLE',
+            referenceId: unitId,
+            notes: parsed.data.reason,
+        });
         await client.query('COMMIT');
-        emitUnitStatusChanged(companyId, {
+        (0, socket_1.emitUnitStatusChanged)(companyId, {
             unitId: unit.id,
             status: 'OPEN_BOX',
             previousStatus: 'DEMO',
@@ -355,10 +462,10 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
     }
 });
 // POST /api/v1/units/:id/sell (R32 & Acceptance Gates 2 & 3)
-router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAGER', 'STORE_STAFF'), async (req, res) => {
-    const schema = z.object({
-        billNumber: z.string().trim().min(1),
-        saleType: z.enum(['NEW', 'OPEN_BOX']).default('NEW'),
+router.post('/:id/sell', auth_1.requireAuth, (0, auth_1.requireRoles)('ADMINISTRATOR', 'STORE_MANAGER', 'STORE_STAFF'), async (req, res) => {
+    const schema = zod_1.z.object({
+        billNumber: zod_1.z.string().trim().min(1),
+        saleType: zod_1.z.enum(['NEW', 'OPEN_BOX']).default('NEW'),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -366,11 +473,11 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
         return;
     }
     const { companyId, userId } = req.auth;
-    const unitId = req.params.id;
+    const unitId = String(req.params.id);
     const { billNumber, saleType } = parsed.data;
     try {
-        await withRedisLock(`lock:unit:${companyId}:${unitId}`, 5000, async () => {
-            const client = await pgPool.connect();
+        await (0, lock_1.withRedisLock)(`lock:unit:${companyId}:${unitId}`, 5000, async () => {
+            const client = await db_1.pgPool.connect();
             try {
                 await client.query('BEGIN');
                 const uRes = await client.query(`SELECT id, product_id, site_id, status, needs_correction
@@ -379,7 +486,7 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
                     throw Object.assign(new Error('Not found'), { statusCode: 404 });
                 }
                 const unit = uRes.rows[0];
-                if (!unit.site_id || !assertSiteAccess(req.auth, unit.site_id)) {
+                if (!unit.site_id || !(0, auth_1.assertSiteAccess)(req.auth, unit.site_id)) {
                     throw Object.assign(new Error('Not authorized for unit site'), { statusCode: 403 });
                 }
                 if (unit.needs_correction) {
@@ -406,8 +513,21 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
                     JSON.stringify({ billNumber, saleType }),
                     userId,
                 ]);
+                await (0, movement_ledger_service_1.appendMovement)(client, {
+                    companyId,
+                    siteId: unit.site_id,
+                    productId: unit.product_id,
+                    movementType: 'SALE',
+                    stockStatus: unit.status,
+                    deltaQty: -1,
+                    unitId,
+                    actorUserId: userId,
+                    referenceType: 'RETAIL_SALE',
+                    referenceId: billNumber,
+                    notes: `Sold against retail bill ${billNumber} (${saleType})`,
+                });
                 await client.query('COMMIT');
-                emitUnitStatusChanged(companyId, {
+                (0, socket_1.emitUnitStatusChanged)(companyId, {
                     unitId: unit.id,
                     status: 'SOLD',
                     previousStatus: unit.status,
@@ -430,4 +550,4 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
         res.status(err?.statusCode || 500).json({ error: err?.message || 'Sale update failed' });
     }
 });
-export default router;
+exports.default = router;

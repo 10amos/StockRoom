@@ -1,5 +1,8 @@
-import { randomUUID } from 'crypto';
-import { redis } from '../config/db';
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.withRedisLock = withRedisLock;
+const crypto_1 = require("crypto");
+const db_1 = require("../config/db");
 const RELEASE_SCRIPT = `
   if redis.call("get", KEYS[1]) == ARGV[1] then
     return redis.call("del", KEYS[1])
@@ -7,9 +10,9 @@ const RELEASE_SCRIPT = `
     return 0
   end
 `;
-export async function withRedisLock(lockKey, ttlMs, fn) {
-    const token = randomUUID();
-    const acquired = await redis.set(lockKey, token, 'PX', ttlMs, 'NX');
+async function withRedisLock(lockKey, ttlMs, fn) {
+    const token = (0, crypto_1.randomUUID)();
+    const acquired = await db_1.redis.set(lockKey, token, 'PX', ttlMs, 'NX');
     if (acquired !== 'OK') {
         const err = new Error('Resource is currently locked by another operation');
         err.statusCode = 409;
@@ -19,6 +22,6 @@ export async function withRedisLock(lockKey, ttlMs, fn) {
         return await fn();
     }
     finally {
-        await redis.eval(RELEASE_SCRIPT, 1, lockKey, token);
+        await db_1.redis.eval(RELEASE_SCRIPT, 1, lockKey, token);
     }
 }

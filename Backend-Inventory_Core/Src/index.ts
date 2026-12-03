@@ -44,7 +44,7 @@ async function startServer(): Promise<void> {
   await redis.ping();
 
   if (process.env.RUN_IMPORT_WORKER_IN_API === 'true') {
-    const { importWorker } = await import('./workers/import.worker');
+    const { importWorker } = await import('./workers/import.worker.js');
     closeEmbeddedImportWorker = () => importWorker.close();
     await importWorker.waitUntilReady();
     console.log('[Import worker] Listening inside the API service');
