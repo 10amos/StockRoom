@@ -3,11 +3,12 @@ import http from 'http';
 import express from 'express';
 import v1Router from './routes/v1';
 import { initSocketServer } from './realtime/socket';
-import { pgPool } from './config/db';
+import { pgPool, redis } from './config/db';
 
 const app = express();
 const server = http.createServer(app);
 const PORT = Number(process.env.PORT) || 4000;
+let closeEmbeddedImportWorker: (() => Promise<void>) | null = null;
 
 app.use(cors());
 app.use(express.json());
@@ -19,18 +20,87 @@ app.get('/', (_req, res) => {
 app.get('/health', async (_req, res) => {
   try {
     await pgPool.query('SELECT 1');
-    res.status(200).json({ status: 'ok', postgres: 'up' });
   } catch {
     res.status(503).json({ status: 'degraded', postgres: 'unavailable' });
+    return;
   }
+
+  try {
+    await redis.ping();
+  } catch {
+    res.status(503).json({ status: 'degraded', postgres: 'up', redis: 'unavailable' });
+    return;
+  }
+
+  res.status(200).json({ status: 'ok', postgres: 'up', redis: 'up' });
 });
 
 app.use('/api/v1', v1Router);
 
 initSocketServer(server);
 
-server.listen(PORT, () => {
-  console.log(`StockRoom API listening on http://localhost:${PORT}`);
+async function startServer(): Promise<void> {
+  await pgPool.query('SELECT 1');
+  await redis.ping();
+
+  if (process.env.RUN_IMPORT_WORKER_IN_API === 'true') {
+    const { importWorker } = await import('./workers/import.worker');
+    closeEmbeddedImportWorker = () => importWorker.close();
+    await importWorker.waitUntilReady();
+    console.log('[Import worker] Listening inside the API service');
+  }
+
+  server.listen(PORT, () => {
+    console.log(`StockRoom API listening on port ${PORT}`);
+  });
+}
+
+async function handleStartupFailure(error: unknown): Promise<void> {
+  console.error('[API] Failed to start', error);
+  if (closeEmbeddedImportWorker) {
+    try {
+      await closeEmbeddedImportWorker();
+    } catch (closeError) {
+      console.error('[API] Failed to close the embedded import worker', closeError);
+    }
+  }
+  redis.disconnect();
+  try {
+    await pgPool.end();
+  } catch (closeError) {
+    console.error('[API] Failed to close the PostgreSQL pool', closeError);
+  }
+  process.exitCode = 1;
+}
+
+async function shutdown(signal: NodeJS.Signals): Promise<void> {
+  console.log(`[API] Received ${signal}; shutting down`);
+  const serverClosed = server.listening
+    ? new Promise<void>((resolve) => server.close(() => resolve()))
+    : Promise.resolve();
+
+  try {
+    await Promise.all([
+      serverClosed,
+      closeEmbeddedImportWorker?.() ?? Promise.resolve(),
+    ]);
+  } finally {
+    redis.disconnect();
+    await pgPool.end();
+  }
+}
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    void shutdown(signal).catch((error: unknown) => {
+      console.error(`[API] Failed to shut down after ${signal}`, error);
+      process.exitCode = 1;
+    });
+  });
+}
+
+void startServer().catch((error: unknown) => {
+  void handleStartupFailure(error);
 });
 
 function cors(): express.RequestHandler {
