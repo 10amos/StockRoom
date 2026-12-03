@@ -36,7 +36,7 @@ The existing inventory schema, movement ledger, and ledger-derived stock service
 
 ## Free-only staging plan and limitations
 
-The requested local branch `staging/day9-integration` was created at `94f34ec`. No branch has been pushed and no Render resources have been provisioned. The only approved architecture to prepare is:
+The requested branch `staging/day9-integration` was created from `94f34ec` and pushed to `10amos/StockRoom`; it currently includes staging setup commit `b9e56d4`. No Render resources have been provisioned. The only approved architecture to prepare is:
 
 | Resource | Render plan | Purpose |
 | --- | --- | --- |
@@ -51,6 +51,6 @@ Free-tier limitations are material: the API can sleep after inactivity, delaying
 
 For the new staging database only, apply schema migrations `001`, `002`, `003`, `005`, and `006`, then run `004_seed_zenmark_digital.sql` last as the requested seed. Never run these against production or reset an existing database. Keep `DATABASE_URL`, Redis credentials, and `JWT_SECRET` in Render's secret environment-variable fields; set `FRONTEND_URL`, `NODE_ENV=production`, `RUN_IMPORT_WORKER_IN_API=true`, and `IMPORT_WORKER_CONCURRENCY=1` on the API. Set frontend `VITE_API_URL` to the staging API URL ending in `/api/v1`.
 
-The user requires an explicit confirmation of the all-Free resource list before provisioning. Render account access and a staging database are not available in this environment, so provisioning, migrations, seed execution, and live workflow tests remain outstanding. After approval and access, verify `/health`, login, authorized site selection, lookup, a receipt, its persisted ledger balance, movement history, and cross-company/site authorization.
+The Render workspace is accessible and shows the Hobby plan. The billing screen did not establish a universal hard $0 spend cap, so provisioning remains blocked under the user's zero-cost requirement. Provisioning, migrations, seed execution, and live workflow tests remain outstanding. After a hard $0 spend limit is verified, create only the four listed Free resources; then verify `/health`, login, authorized site selection, lookup, a receipt, its persisted ledger balance, movement history, and cross-company/site authorization.
 
-The frontend integration is based on `f159ace` on `main` and committed locally as `e53bd7c`; the requested staging branch currently points to `94f34ec`. This report does not claim that a staging deployment or live integration test succeeded.
+The frontend integration is based on `f159ace` on `main` and committed locally as `e53bd7c`; `staging/day9-integration` is published through `b9e56d4`. This report does not claim that a staging deployment or live integration test succeeded.
