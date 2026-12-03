@@ -10,6 +10,7 @@ import unitRoutes from './units.routes';
 import importRoutes from './imports.routes';
 import adminRoutes from './admin.routes';
 import ledgerRoutes from './ledger.routes';
+import siteRoutes from './sites.routes';
 
 const v1 = Router();
 
@@ -18,8 +19,8 @@ v1.get('/health', async (_req, res) => {
     await pgPool.query('SELECT 1');
     const pong = await redis.ping();
     res.status(200).json({ status: 'ok', postgres: 'up', redis: pong });
-  } catch (err: any) {
-    res.status(503).json({ status: 'degraded', error: err?.message });
+  } catch {
+    res.status(503).json({ status: 'degraded', postgres: 'unavailable' });
   }
 });
 
@@ -33,5 +34,6 @@ v1.use('/units', unitRoutes);
 v1.use('/imports', importRoutes);
 v1.use('/admin', adminRoutes);
 v1.use('/ledger', ledgerRoutes);
+v1.use('/sites', siteRoutes);
 
 export default v1;

@@ -53,6 +53,9 @@ export interface ProductSearchResponse {
 
 export interface SiteStockRow {
   site_id: string
+  location_id?: string | null
+  location_code?: string | null
+  location_name?: string | null
   site_code: string
   site_name: string
   site_type: 'CENTRAL' | 'STORE'

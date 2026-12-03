@@ -9,6 +9,7 @@ import { NAVIGATION_ITEMS } from './auth/permissions'
 import { AuthProvider } from './auth/AuthContext'
 import ProtectedRoute from './auth/ProtectedRoute'
 import { SocketProvider } from './realtime/SocketProvider'
+import { SiteProvider } from './sites/SiteContext'
 import AppShell from './components/AppShell'
 import AdminPage from './pages/AdminPage'
 import CountsPage from './pages/CountsPage'
@@ -16,6 +17,7 @@ import ExceptionsPage from './pages/ExceptionsPage'
 import ImportPage from './pages/ImportPage'
 import LoginPage from './pages/LoginPage'
 import LookupPage from './pages/LookupPage'
+import MovementHistoryPage from './pages/MovementHistoryPage'
 import ReceiptsPage from './pages/ReceiptsPage'
 import TransfersPage from './pages/TransfersPage'
 import './App.css'
@@ -43,7 +45,8 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <SocketProvider>
+        <SiteProvider>
+          <SocketProvider>
           <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route
@@ -60,6 +63,14 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={getAllowedRoles('/lookup')}>
                   <LookupPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="movements"
+              element={
+                <ProtectedRoute allowedRoles={getAllowedRoles('/movements')}>
+                  <MovementHistoryPage />
                 </ProtectedRoute>
               }
             />
@@ -114,6 +125,7 @@ export default function App() {
             {NAVIGATION_ITEMS.filter(
               (item) =>
                 item.path !== '/lookup' &&
+                item.path !== '/movements' &&
                 item.path !== '/receipts' &&
                 item.path !== '/transfers' &&
                 item.path !== '/counts' &&
@@ -136,7 +148,8 @@ export default function App() {
           </Route>
           <Route path="*" element={<Navigate to="/lookup" replace />} />
         </Routes>
-        </SocketProvider>
+          </SocketProvider>
+        </SiteProvider>
       </AuthProvider>
     </BrowserRouter>
   )

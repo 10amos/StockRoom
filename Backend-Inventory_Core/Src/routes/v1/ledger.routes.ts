@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pgPool } from '../../config/db';
 import { assertSiteAccess, requireAuth, requireRoles } from '../../middleware/auth';
+import { emitStockUpdated } from '../../realtime/socket';
 import {
   appendMovement,
   deriveStockOnHand,
@@ -55,12 +56,22 @@ const createMovementSchema = z
   })
   .refine((data) => Boolean(data.itemVariantId || data.productId), {
     message: 'Either itemVariantId or productId must be provided',
+  })
+  .refine((data) => !(data.itemVariantId && data.productId), {
+    message: 'Provide either itemVariantId or productId, not both',
+  })
+  .refine((data) => data.movementType !== 'RECEIPT' || data.deltaQty > 0, {
+    message: 'Receipt quantity must be positive',
+  })
+  .refine((data) => data.movementType !== 'RECEIPT' || Boolean(data.referenceId?.trim()), {
+    message: 'Receipt referenceId is required',
   });
 
 const listMovementsQuerySchema = z.object({
   siteId: z.string().uuid().optional(),
   locationId: z.string().uuid().optional(),
   itemVariantId: z.string().uuid().optional(),
+  productId: z.string().uuid().optional(),
   unitId: z.string().uuid().optional(),
   movementType: z.enum(MOVEMENT_TYPES).optional(),
   actorUserId: z.string().uuid().optional(),
@@ -101,6 +112,30 @@ router.post(
     }
 
     try {
+      if (parsed.data.movementType === 'RECEIPT') {
+        const product = await pgPool.query<{ isSerialized: boolean }>(
+          `SELECT p.is_serialized AS "isSerialized"
+           FROM products p
+           WHERE p.company_id = $1
+             AND (
+               ($2::uuid IS NOT NULL AND p.id = $2)
+               OR ($2::uuid IS NULL AND EXISTS (
+                 SELECT 1
+                 FROM item_variants iv
+                 WHERE iv.id = $3 AND iv.product_id = p.id AND iv.company_id = $1
+               ))
+             )
+           LIMIT 1`,
+          [companyId, parsed.data.productId ?? null, parsed.data.itemVariantId ?? null],
+        );
+        if (product.rows[0]?.isSerialized) {
+          res.status(400).json({
+            error: 'Serialized product receipts must use the purchase-order workflow with unit identifiers',
+          });
+          return;
+        }
+      }
+
       const result = await appendMovement(pgPool, {
         companyId,
         siteId: parsed.data.siteId,
@@ -117,6 +152,13 @@ router.post(
         notes: parsed.data.notes ?? null,
       });
 
+      emitStockUpdated(companyId, {
+        source: 'ledger_movement',
+        productId: result.movement.productId ?? undefined,
+        siteId: result.movement.siteId,
+        quantityDelta: result.movement.deltaQty,
+        referenceNo: result.movement.referenceId ?? undefined,
+      });
       res.status(201).json(result);
     } catch (err: unknown) {
       const statusCode =

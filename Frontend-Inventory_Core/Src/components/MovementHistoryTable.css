@@ -1,0 +1,141 @@
+.movement-history-card {
+  overflow: hidden;
+  border: 1px solid #273449;
+  border-radius: 12px;
+  background: #111827;
+  color: #e2e8f0;
+}
+
+.movement-history-header,
+.movement-history-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+}
+
+.movement-history-header {
+  border-bottom: 1px solid #273449;
+}
+
+.movement-history-header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.movement-history-header > span,
+.movement-history-pagination > span {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.movement-history-scroll {
+  overflow-x: auto;
+}
+
+.movement-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.movement-history-table th,
+.movement-history-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid #273449;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.movement-history-table th {
+  color: #94a3b8;
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.movement-history-table td small {
+  display: block;
+  margin-top: 4px;
+  color: #94a3b8;
+}
+
+.movement-quantity-in {
+  color: #6ee7b7;
+  font-weight: 700;
+}
+
+.movement-quantity-out {
+  color: #fca5a5;
+  font-weight: 700;
+}
+
+.movement-history-state,
+.movement-history-error {
+  margin: 0;
+  padding: 18px 20px;
+  color: #94a3b8;
+}
+
+.movement-history-error {
+  color: #fecaca;
+}
+
+.movement-history-pagination {
+  border-top: 1px solid #273449;
+}
+
+.movement-history-pagination div {
+  display: flex;
+  gap: 8px;
+}
+
+.movement-history-pagination button {
+  padding: 7px 12px;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  background: #1e293b;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.movement-history-pagination button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.movement-history-page > .page-heading h1 {
+  color: #f8fafc;
+}
+
+.movement-history-page > .page-heading > p:last-child {
+  color: #94a3b8;
+}
+
+.account-site-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #94a3b8;
+}
+
+.account-site-select select {
+  max-width: 220px;
+  padding: 5px 8px;
+  border: 1px solid #334155;
+  border-radius: 5px;
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.account-site-error {
+  max-width: 220px;
+  color: #fecaca;
+}
+
+@media (max-width: 900px) {
+  .account-site-select select {
+    max-width: 140px;
+  }
+}

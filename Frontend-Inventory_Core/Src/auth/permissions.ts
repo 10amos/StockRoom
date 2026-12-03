@@ -1,6 +1,7 @@
 export const USER_ROLES = [
   'ADMINISTRATOR',
   'CENTRAL_STORE',
+  'SERVICE_ADMIN',
   'SERVICE_RETURNS',
   'STORE_MANAGER',
   'STORE_STAFF',
@@ -19,6 +20,11 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
   {
     path: '/lookup',
     label: 'Stock lookup',
+    roles: USER_ROLES,
+  },
+  {
+    path: '/movements',
+    label: 'Movement history',
     roles: USER_ROLES,
   },
   {
@@ -43,6 +49,7 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
       'ADMINISTRATOR',
       'CENTRAL_STORE',
       'SERVICE_RETURNS',
+      'SERVICE_ADMIN',
       'STORE_MANAGER',
     ],
   },

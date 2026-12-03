@@ -616,3 +616,120 @@
     align-items: stretch;
   }
 }
+.ledger-receipt-card {
+  margin-bottom: 20px;
+  padding: 20px;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: #111827;
+  color: #e2e8f0;
+}
+
+.ledger-receipt-card > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 18px;
+}
+
+.ledger-receipt-card h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.ledger-receipt-card header p:last-child,
+.ledger-receipt-hint {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.ledger-receipt-site {
+  color: #cbd5e1;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ledger-receipt-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.ledger-receipt-form label {
+  display: grid;
+  gap: 6px;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ledger-receipt-form input,
+.ledger-receipt-form select {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #f8fafc;
+  font: inherit;
+}
+
+.ledger-receipt-form button {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: #2563eb;
+  color: white;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ledger-receipt-form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ledger-receipt-error,
+.ledger-receipt-success {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.ledger-receipt-error {
+  background: #451a1a;
+  color: #fecaca;
+}
+
+.ledger-receipt-success {
+  background: #064e3b;
+  color: #a7f3d0;
+  overflow-wrap: anywhere;
+}
+
+.ledger-receipt-hint {
+  margin-top: 12px;
+}
+
+@media (max-width: 1100px) {
+  .ledger-receipt-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 650px) {
+  .ledger-receipt-card > header {
+    flex-direction: column;
+  }
+
+  .ledger-receipt-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

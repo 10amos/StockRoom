@@ -1,12 +1,23 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { pgPool } from '../../config/db';
-import { requireAuth } from '../../middleware/auth';
+import { assertSiteAccess, requireAuth } from '../../middleware/auth';
 
 const router = Router();
 
 router.get('/', requireAuth, async (req, res) => {
-  const companyId = req.auth!.companyId;
+  const { companyId, role, assignedSiteIds } = req.auth!;
   const productId = String(req.query.productId || '').trim();
+  const parsedSiteId = z.string().uuid().optional().safeParse(req.query.siteId);
+  if (!parsedSiteId.success) {
+    res.status(400).json({ error: 'siteId must be a UUID' });
+    return;
+  }
+  const siteId = parsedSiteId.data;
+  if (siteId && !assertSiteAccess(req.auth!, siteId)) {
+    res.status(403).json({ error: 'Not authorized for this site' });
+    return;
+  }
 
   if (!productId) {
     res.status(400).json({ error: 'productId query parameter is required' });
@@ -25,6 +36,22 @@ router.get('/', requireAuth, async (req, res) => {
   }
 
   const product = prodRes.rows[0];
+  const companyWideAccess = role === 'ADMINISTRATOR' || role === 'CENTRAL_STORE';
+  const siteCondition = siteId
+    ? 'AND s.id = $3'
+    : companyWideAccess
+      ? ''
+      : 'AND s.id = ANY($3::uuid[])';
+  const siteParams = siteId
+    ? [productId, companyId, siteId]
+    : companyWideAccess
+      ? [productId, companyId]
+      : [productId, companyId, assignedSiteIds];
+  const inTransitSiteCondition = siteId
+    ? 'AND site_id = $3'
+    : companyWideAccess
+      ? ''
+      : 'AND site_id = ANY($3::uuid[])';
 
   if (product.is_serialized) {
     const siteStock = await pgPool.query(
@@ -38,16 +65,22 @@ router.get('/', requireAuth, async (req, res) => {
        LEFT JOIN inventory_units u
          ON u.site_id = s.id AND u.product_id = $1 AND u.company_id = $2
        WHERE s.company_id = $2 AND s.is_active = TRUE
+         ${siteCondition}
        GROUP BY s.id, s.code, s.name, s.site_type
        ORDER BY s.site_type, s.code`,
-      [productId, companyId]
+      siteParams
     );
 
     const transitRes = await pgPool.query(
       `SELECT COUNT(*)::int AS in_transit_qty
        FROM inventory_units
-       WHERE company_id = $1 AND product_id = $2 AND status = 'IN_TRANSIT'`,
-      [companyId, productId]
+       WHERE company_id = $1 AND product_id = $2 AND status = 'IN_TRANSIT'
+         ${inTransitSiteCondition}`,
+      siteId
+        ? [companyId, productId, siteId]
+        : companyWideAccess
+          ? [companyId, productId]
+          : [companyId, productId, assignedSiteIds]
     );
 
     res.json({
@@ -73,16 +106,27 @@ router.get('/', requireAuth, async (req, res) => {
        LIMIT 1
      ) lb ON TRUE
      WHERE s.company_id = $2 AND s.is_active = TRUE
+       ${siteCondition}
      ORDER BY s.site_type, s.code`,
-    [productId, companyId]
+    siteParams
   );
 
+  const transitSiteCondition = siteId
+    ? 'AND (t.from_site_id = $3 OR t.to_site_id = $3)'
+    : companyWideAccess
+      ? ''
+      : 'AND (t.from_site_id = ANY($3::uuid[]) OR t.to_site_id = ANY($3::uuid[]))';
   const transitQtyRes = await pgPool.query(
     `SELECT COALESCE(SUM(ti.dispatched_qty), 0)::int AS in_transit_qty
      FROM transfer_items ti
      JOIN transfers t ON t.id = ti.transfer_id
-     WHERE t.company_id = $1 AND ti.product_id = $2 AND t.status = 'IN_TRANSIT'`,
-    [companyId, productId]
+     WHERE t.company_id = $1 AND ti.product_id = $2 AND t.status = 'IN_TRANSIT'
+       ${transitSiteCondition}`,
+    siteId
+      ? [companyId, productId, siteId]
+      : companyWideAccess
+        ? [companyId, productId]
+        : [companyId, productId, assignedSiteIds]
   );
 
   res.json({

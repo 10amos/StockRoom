@@ -1,12 +1,23 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { pgPool } from '../../config/db';
-import { requireAuth } from '../../middleware/auth';
+import { assertSiteAccess, requireAuth } from '../../middleware/auth';
 
 const router = Router();
 
 router.get('/', requireAuth, async (req, res) => {
-  const companyId = req.auth!.companyId;
+  const { companyId, role, assignedSiteIds } = req.auth!;
   const search = String(req.query.search || '').trim();
+  const parsedSiteId = z.string().uuid().optional().safeParse(req.query.siteId);
+  if (!parsedSiteId.success) {
+    res.status(400).json({ error: 'siteId must be a UUID' });
+    return;
+  }
+  const siteId = parsedSiteId.data;
+  if (siteId && !assertSiteAccess(req.auth!, siteId)) {
+    res.status(403).json({ error: 'Not authorized for this site' });
+    return;
+  }
 
   if (!search) {
     const { rows } = await pgPool.query(
@@ -18,6 +29,18 @@ router.get('/', requireAuth, async (req, res) => {
     return;
   }
 
+  const companyWideAccess = role === 'ADMINISTRATOR' || role === 'CENTRAL_STORE';
+  const unitSiteCondition = siteId
+    ? 'AND u.site_id = $3'
+    : companyWideAccess
+      ? ''
+      : 'AND u.site_id = ANY($3::uuid[])';
+  const unitParams = siteId
+    ? [companyId, search, siteId]
+    : companyWideAccess
+      ? [companyId, search]
+      : [companyId, search, assignedSiteIds];
+
   // Check if search matches an exact serial/IMEI or 5-digit suffix first
   const unitMatch = await pgPool.query(
     `SELECT u.id AS unit_id, u.imei_primary, u.imei_secondary, u.serial_number, u.status, u.site_id,
@@ -27,6 +50,7 @@ router.get('/', requireAuth, async (req, res) => {
      JOIN products p ON p.id = u.product_id
      LEFT JOIN sites s ON s.id = u.site_id
      WHERE u.company_id = $1
+       ${unitSiteCondition}
        AND (
          u.imei_primary = $2 OR u.imei_secondary = $2 OR u.serial_number = $2
          OR (LENGTH($2) = 5 AND (
@@ -34,7 +58,7 @@ router.get('/', requireAuth, async (req, res) => {
          ))
        )
      LIMIT 25`,
-    [companyId, search]
+    unitParams
   );
 
   const productMatch = await pgPool.query(

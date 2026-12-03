@@ -5,6 +5,8 @@ import { useAuth } from '../auth/useAuth'
 import type { UserRole } from '../auth/permissions'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import UnitHistoryDrawer from '../components/UnitHistoryDrawer'
+import MovementHistoryTable from '../components/MovementHistoryTable'
+import { useSite } from '../sites/useSite'
 import {
   UNIT_STATUS_LABELS,
   formatTimestamp,
@@ -113,8 +115,10 @@ function formatCurrency(value: string | number | null): string {
 
 export default function LookupPage() {
   const { user } = useAuth()
+  const { selectedSiteId, selectedSite } = useSite()
   const { notify } = useRealtime()
   const scannerInputRef = useRef<HTMLInputElement | null>(null)
+  const previousSelectedSiteIdRef = useRef(selectedSiteId)
   const billInputRef = useRef<HTMLInputElement | null>(null)
   const reasonInputRef = useRef<HTMLInputElement | null>(null)
   const toastTimerRef = useRef<number | null>(null)
@@ -182,16 +186,89 @@ export default function LookupPage() {
     })
   }, [])
 
-  const loadStock = useCallback(async (productId: string) => {
+  const loadStock = useCallback(async (
+    productId: string,
+    productHint?: ProductItem | MatchedUnit,
+  ) => {
     setSelectedProductId(productId)
     setIsLoadingStock(true)
     setStockError('')
 
     try {
-      const result = await apiRequest<StockBreakdownResponse>(
-        `/stock?productId=${encodeURIComponent(productId)}`,
+      const query = new URLSearchParams({ productId })
+      if (selectedSiteId) query.set('siteId', selectedSiteId)
+      const result = await apiRequest<{ items: Array<{
+        siteId: string
+        siteCode: string
+        siteName: string
+        siteType: string
+        locationId: string | null
+        locationCode: string | null
+        locationName: string | null
+        stockStatus: string
+        quantity: number
+        itemCode: string
+        sku: string
+        variantName: string
+        brand: string | null
+        modelName: string | null
+      }> }>(
+        `/ledger/stock-on-hand?${query.toString()}`,
       )
-      setStockData(result)
+      const groups = new Map<string, StockBreakdownResponse['sites'][number]>()
+      let inTransit = 0
+      for (const row of result.items) {
+        const key = `${row.siteId}:${row.locationId ?? 'unassigned'}`
+        const current = groups.get(key) ?? {
+          site_id: key,
+          location_id: row.locationId,
+          location_code: row.locationCode,
+          location_name: row.locationName,
+          site_code: row.siteCode,
+          site_name: row.siteName,
+          site_type: row.siteType as 'CENTRAL' | 'STORE',
+          sellable_qty: 0,
+          demo_qty: 0,
+          faulty_qty: 0,
+        }
+        if (row.stockStatus === 'SEALED' || row.stockStatus === 'OPEN_BOX') {
+          current.sellable_qty += row.quantity
+        } else if (row.stockStatus === 'DEMO') {
+          current.demo_qty += row.quantity
+        } else if (row.stockStatus === 'FAULTY' || row.stockStatus === 'AT_SERVICE_CENTRE') {
+          current.faulty_qty += row.quantity
+        } else if (row.stockStatus === 'IN_TRANSIT') {
+          inTransit += row.quantity
+        }
+        groups.set(key, current)
+      }
+      const firstRow = result.items[0]
+      const hintedProduct = productHint
+        ? 'product_id' in productHint
+          ? {
+              id: productHint.product_id,
+              sku: productHint.sku,
+              brand: productHint.brand,
+              category: productHint.category,
+              model_name: productHint.model_name,
+              variant_spec: productHint.variant_spec,
+              is_serialized: productHint.is_serialized,
+            }
+          : productHint
+        : null
+      setStockData({
+        product: hintedProduct ?? {
+          id: productId,
+          sku: firstRow?.sku ?? '',
+          brand: firstRow?.brand ?? '',
+          category: '',
+          model_name: firstRow?.modelName ?? '',
+          variant_spec: firstRow?.variantName ?? null,
+          is_serialized: false,
+        },
+        sites: [...groups.values()],
+        inTransit,
+      })
     } catch (err) {
       setStockData(null)
       setStockError(
@@ -200,7 +277,7 @@ export default function LookupPage() {
     } finally {
       setIsLoadingStock(false)
     }
-  }, [])
+  }, [selectedSiteId])
 
   const runSearch = useCallback(
     async (
@@ -214,9 +291,10 @@ export default function LookupPage() {
       setSearchError('')
 
       try {
-        const path = trimmed
-          ? `/products?search=${encodeURIComponent(trimmed)}`
-          : '/products'
+        const searchParams = new URLSearchParams()
+        if (trimmed) searchParams.set('search', trimmed)
+        if (selectedSiteId) searchParams.set('siteId', selectedSiteId)
+        const path = `/products?${searchParams.toString()}`
         const result = await apiRequest<ProductSearchResponse>(path)
         const nextItems = result.items ?? []
         const nextUnits = result.matchedUnits ?? []
@@ -237,9 +315,10 @@ export default function LookupPage() {
 
         const candidateProductId =
           nextUnits[0]?.product_id ?? nextItems[0]?.id ?? null
+        const candidateProduct = nextUnits[0] ?? nextItems[0]
 
         if (!preserveProduct && candidateProductId) {
-          void loadStock(candidateProductId)
+          void loadStock(candidateProductId, candidateProduct)
         } else if (preserveProduct && selectedProductId) {
           void loadStock(selectedProductId)
         } else if (!candidateProductId) {
@@ -257,20 +336,22 @@ export default function LookupPage() {
         }
       }
     },
-    [focusAndSelectScanner, loadStock, selectedProductId],
+    [focusAndSelectScanner, loadStock, selectedProductId, selectedSiteId],
   )
 
   useEffect(() => {
     focusAndSelectScanner()
 
     let cancelled = false
-    apiRequest<ProductSearchResponse>('/products')
+    const searchParams = new URLSearchParams()
+    if (selectedSiteId) searchParams.set('siteId', selectedSiteId)
+    apiRequest<ProductSearchResponse>(`/products?${searchParams.toString()}`)
       .then((result) => {
         if (cancelled) return
         const nextItems = result.items ?? []
         setProducts(nextItems)
         if (nextItems[0]?.id) {
-          void loadStock(nextItems[0].id)
+          void loadStock(nextItems[0].id, nextItems[0])
         }
       })
       .catch((err) => {
@@ -286,6 +367,12 @@ export default function LookupPage() {
     // Run once on initial mount to focus scanner and populate model selector.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (previousSelectedSiteIdRef.current === selectedSiteId) return
+    previousSelectedSiteIdRef.current = selectedSiteId
+    void runSearch(lastSearchQuery, { preserveProduct: true })
+  }, [lastSearchQuery, runSearch, selectedSiteId])
 
   useEffect(() => {
     if (activeForm?.type === 'sell') {
@@ -965,7 +1052,9 @@ export default function LookupPage() {
           <div className="sl-table-card">
             <div className="sl-table-header-bar">
               <div>
-                <h2 className="sl-table-heading">Site Stock Breakdown</h2>
+                <h2 className="sl-table-heading">
+                  Stock at {selectedSite ? `${selectedSite.code} · ${selectedSite.name}` : 'authorized sites'}
+                </h2>
                 {stockData && (
                   <p className="sl-table-subheading">
                     {stockData.product.brand} {stockData.product.model_name}
@@ -1003,11 +1092,18 @@ export default function LookupPage() {
               </div>
             )}
 
-            {!isLoadingStock && stockData && (
+            {!isLoadingStock && stockData && stockData.sites.length === 0 && (
+              <div className="sl-empty-state">
+                No stock is currently recorded for this product at the selected site.
+              </div>
+            )}
+
+            {!isLoadingStock && stockData && stockData.sites.length > 0 && (
               <table className="sl-table">
                 <thead>
                   <tr>
                     <th scope="col">Site</th>
+                    <th scope="col">Storage location</th>
                     <th scope="col">Type</th>
                     <th className="num" scope="col">
                       Sellable
@@ -1027,6 +1123,11 @@ export default function LookupPage() {
                         <span className="sl-mono">{site.site_code}</span> ·{' '}
                         {site.site_name}
                       </td>
+                      <td>
+                        {site.location_code
+                          ? `${site.location_code} · ${site.location_name ?? ''}`
+                          : 'Unassigned'}
+                      </td>
                       <td className="sl-cell-mono sl-cell-muted">
                         {site.site_type}
                       </td>
@@ -1039,7 +1140,9 @@ export default function LookupPage() {
                 {stockTotals && (
                   <tfoot>
                     <tr>
-                      <th colSpan={2}>Total across sites</th>
+                      <th colSpan={3}>
+                        Total at {selectedSite?.code ?? 'authorized sites'}
+                      </th>
                       <th className="num">{stockTotals.sellable}</th>
                       <th className="num">{stockTotals.demo}</th>
                       <th className="num">{stockTotals.faulty}</th>
@@ -1047,6 +1150,27 @@ export default function LookupPage() {
                   </tfoot>
                 )}
               </table>
+            )}
+          </div>
+
+          <div className="sl-table-card">
+            <div className="sl-table-header-bar">
+              <div>
+                <h2 className="sl-table-heading">Recent stock movement history</h2>
+                <p className="sl-table-subheading">
+                  Immutable ledger entries for the selected product and site scope.
+                </p>
+              </div>
+            </div>
+            {selectedProductId ? (
+              <MovementHistoryTable
+                compact
+                pageSize={8}
+                productId={selectedProductId}
+                siteId={selectedSiteId || undefined}
+              />
+            ) : (
+              <div className="sl-empty-state">Select a product to view its movements.</div>
             )}
           </div>
 

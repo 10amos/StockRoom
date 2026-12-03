@@ -9,12 +9,14 @@ import { appendMovement } from '../../services/movement-ledger.service';
 const router = Router();
 
 router.get('/sites', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+  const { companyId, role, assignedSiteIds } = req.auth!;
   const { rows } = await pgPool.query(
     `SELECT id, code, name, site_type AS "siteType"
      FROM sites
      WHERE company_id = $1 AND is_active = TRUE
+       AND ($3::boolean OR id = ANY($2::uuid[]))
      ORDER BY site_type, code`,
-    [req.auth!.companyId]
+    [companyId, assignedSiteIds, role === 'ADMINISTRATOR' || role === 'CENTRAL_STORE']
   );
   res.json({ items: rows });
 });

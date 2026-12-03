@@ -5,6 +5,7 @@ import { pgPool } from '../config/db';
 export type UserRole =
   | 'ADMINISTRATOR'
   | 'CENTRAL_STORE'
+  | 'SERVICE_ADMIN'
   | 'SERVICE_RETURNS'
   | 'STORE_MANAGER'
   | 'STORE_STAFF'
@@ -92,6 +93,6 @@ export function requireRoles(...allowed: UserRole[]) {
 }
 
 export function assertSiteAccess(auth: AuthPayload, siteId: string): boolean {
-  if (auth.role === 'ADMINISTRATOR') return true;
+  if (auth.role === 'ADMINISTRATOR' || auth.role === 'CENTRAL_STORE') return true;
   return auth.assignedSiteIds.includes(siteId);
 }

@@ -94,9 +94,10 @@ const SocketContext = createContext<SocketContextValue | null>(null)
 
 function getSocketBaseUrl(): string {
   const apiUrl = (
-    import.meta.env.VITE_API_URL || 'http://localhost:4000/api/v1'
+    import.meta.env.VITE_API_URL ||
+    (import.meta.env.DEV ? 'http://localhost:4000/api/v1' : '')
   ).replace(/\/+$/, '')
-  return apiUrl.replace(/\/api\/v\d+$/, '') || 'http://localhost:4000'
+  return apiUrl.replace(/\/api\/v\d+$/, '')
 }
 
 const AUTH_FAILURE_MESSAGES = [

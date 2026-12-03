@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import LedgerReceiptForm from '../components/LedgerReceiptForm'
 import './ReceiptsPage.css'
 
 interface PurchaseOrderLine {
@@ -419,6 +420,8 @@ export default function ReceiptsPage() {
           </span>
         </span>
       </header>
+
+      <LedgerReceiptForm />
 
       {loadError && (
         <div className="rc-alert rc-alert--error" role="alert">
