@@ -42,4 +42,4 @@ The existing inventory schema, movement ledger, and ledger-derived stock service
 - Run the API web service and the separate `npm run worker:imports` background worker against the same staging PostgreSQL and Redis instances.
 - After deployment, verify `/health`, login, authorized site selection, lookup, a receipt, the persisted ledger balance, movement history, and cross-company/site authorization.
 
-Current branch is `main` at base commit `f159ace`. This report does not claim that a staging deployment or live integration test succeeded.
+The implementation was based on `f159ace` on branch `main` and committed locally as `e53bd7c`. This report does not claim that a staging deployment or live integration test succeeded.
