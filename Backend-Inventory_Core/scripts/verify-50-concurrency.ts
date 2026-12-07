@@ -38,24 +38,24 @@ async function run50ConcurrencyTransferTest(): Promise<void> {
 
   const batchPrefix = `TRF-CONC-${Date.now()}`;
 
+  const draft = await fireOne(
+    '/transfers',
+    {
+      transferNo: batchPrefix,
+      fromSiteId: TEST_FROM_SITE_ID,
+      toSiteId: TEST_TO_SITE_ID,
+      vehicleRef: 'CONCURRENCY-TEST',
+      items: [{ productId: TEST_PRODUCT_ID, unitId: TEST_UNIT_ID, quantity: 1 }],
+    },
+    0,
+  );
+  assert.equal(draft.status, 201, `Draft creation failed: ${JSON.stringify(draft.body)}`);
+  const transfer = draft.body['transfer'] as Record<string, unknown> | undefined;
+  assert.ok(transfer && typeof transfer['id'] === 'string', 'Draft response omitted transfer id');
+  const transferId = transfer['id'];
+
   const requests = Array.from({ length: CONCURRENCY }, (_, idx) =>
-    fireOne(
-      '/transfers',
-      {
-        transferNo: `${batchPrefix}-${idx + 1}`,
-        fromSiteId: TEST_FROM_SITE_ID,
-        toSiteId: TEST_TO_SITE_ID,
-        vehicleRef: 'CONCURRENCY-TEST',
-        items: [
-          {
-            productId: TEST_PRODUCT_ID,
-            unitId: TEST_UNIT_ID,
-            quantity: 1,
-          },
-        ],
-      },
-      idx
-    )
+    fireOne(`/transfers/${encodeURIComponent(transferId)}/dispatch`, {}, idx)
   );
 
   const startedAt = Date.now();
@@ -68,13 +68,13 @@ async function run50ConcurrencyTransferTest(): Promise<void> {
   const unexpected = results.filter((r) => ![200, 201, 409].includes(r.status));
 
   console.log(`Completed ${CONCURRENCY} concurrent requests in ${elapsedMs}ms`);
-  console.log(`Winners (200/201): ${winners.length}`);
+  console.log(`Winners (200): ${winners.length}`);
   console.log(`Conflicts (409):   ${conflicts.length}`);
   console.log(`Unexpected status: ${unexpected.length}`);
   console.log(`5xx Server errors: ${serverErrors.length}`);
 
   assert.equal(serverErrors.length, 0, 'Expected zero 5xx errors under 50-concurrency burst');
-  assert.equal(unexpected.length, 0, 'Expected only 200/201 and 409 statuses');
+  assert.equal(unexpected.length, 0, 'Expected only 200 and 409 statuses');
   assert.equal(winners.length, 1, `Expected strictly 1 winner, got ${winners.length}`);
   assert.equal(conflicts.length, CONCURRENCY - 1, `Expected ${CONCURRENCY - 1} conflicts (409), got ${conflicts.length}`);
 

@@ -47,11 +47,23 @@ router.get('/', requireAuth, async (req, res) => {
     : companyWideAccess
       ? [productId, companyId]
       : [productId, companyId, assignedSiteIds];
-  const inTransitSiteCondition = siteId
-    ? 'AND site_id = $3'
+  const transitSiteCondition = siteId
+    ? 'AND (t.from_site_id = $3 OR t.to_site_id = $3)'
     : companyWideAccess
       ? ''
-      : 'AND site_id = ANY($3::uuid[])';
+      : 'AND (t.from_site_id = ANY($3::uuid[]) OR t.to_site_id = ANY($3::uuid[]))';
+  const transitQtyRes = await pgPool.query(
+    `SELECT COALESCE(SUM(ti.dispatched_qty), 0)::int AS in_transit_qty
+     FROM transfer_items ti
+     JOIN transfers t ON t.id = ti.transfer_id
+     WHERE t.company_id = $1 AND ti.product_id = $2 AND t.status = 'dispatched'
+       ${transitSiteCondition}`,
+    siteId
+      ? [companyId, productId, siteId]
+      : companyWideAccess
+        ? [companyId, productId]
+        : [companyId, productId, assignedSiteIds]
+  );
 
   if (product.is_serialized) {
     const siteStock = await pgPool.query(
@@ -71,22 +83,10 @@ router.get('/', requireAuth, async (req, res) => {
       siteParams
     );
 
-    const transitRes = await pgPool.query(
-      `SELECT COUNT(*)::int AS in_transit_qty
-       FROM inventory_units
-       WHERE company_id = $1 AND product_id = $2 AND status = 'IN_TRANSIT'
-         ${inTransitSiteCondition}`,
-      siteId
-        ? [companyId, productId, siteId]
-        : companyWideAccess
-          ? [companyId, productId]
-          : [companyId, productId, assignedSiteIds]
-    );
-
     res.json({
       product,
       sites: siteStock.rows,
-      inTransit: transitRes.rows[0].in_transit_qty,
+      inTransit: transitQtyRes.rows[0].in_transit_qty,
     });
     return;
   }
@@ -109,24 +109,6 @@ router.get('/', requireAuth, async (req, res) => {
        ${siteCondition}
      ORDER BY s.site_type, s.code`,
     siteParams
-  );
-
-  const transitSiteCondition = siteId
-    ? 'AND (t.from_site_id = $3 OR t.to_site_id = $3)'
-    : companyWideAccess
-      ? ''
-      : 'AND (t.from_site_id = ANY($3::uuid[]) OR t.to_site_id = ANY($3::uuid[]))';
-  const transitQtyRes = await pgPool.query(
-    `SELECT COALESCE(SUM(ti.dispatched_qty), 0)::int AS in_transit_qty
-     FROM transfer_items ti
-     JOIN transfers t ON t.id = ti.transfer_id
-     WHERE t.company_id = $1 AND ti.product_id = $2 AND t.status = 'IN_TRANSIT'
-       ${transitSiteCondition}`,
-    siteId
-      ? [companyId, productId, siteId]
-      : companyWideAccess
-        ? [companyId, productId]
-        : [companyId, productId, assignedSiteIds]
   );
 
   res.json({

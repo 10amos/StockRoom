@@ -1,6 +1,12 @@
 // use prisma-8
 // Contract inferred from the live database schema. Edit as needed, then run `prisma contract emit`.
 
+enum TransferStatus {
+  draft
+  dispatched
+  received
+}
+
 model Companies {
   id                   Uuid                                  @id(map: "companies_pkey") @default(sql`gen_random_uuid()`)
   code                 String(storage: varchar, length: 32)  @unique(map: "companies_code_key")
@@ -379,12 +385,13 @@ model Transfers {
   fromSiteId    Uuid                                   @map("from_site_id")
   toSiteId      Uuid                                   @map("to_site_id")
   vehicleRef    String(storage: varchar, length: 100)? @map("vehicle_ref")
-  status        String(storage: varchar, length: 28)   @default("IN_TRANSIT")
+  status        TransferStatus                        @default(draft)
   managerNote   String?                                @map("manager_note")
   dispatchedBy  Uuid?                                  @map("dispatched_by")
-  dispatchedAt  DateTime(precision: 6)                 @default(now()) @map("dispatched_at")
+  dispatchedAt  DateTime(precision: 6)?                @map("dispatched_at")
   receivedBy    Uuid?                                  @map("received_by")
   receivedAt    DateTime(precision: 6)?                @map("received_at")
+  createdAt     DateTime(precision: 6)                 @default(now()) @map("created_at")
   transferItems TransferItems[]
   company       Companies                              @relation(fields: [companyId], references: [id], map: "transfers_company_id_fkey", index: "transfers_company_id_transfer_no_key")
   users         Users?                                 @relation(name: "transfers_dispatched_by_fkey", fields: [dispatchedBy], references: [id], map: "transfers_dispatched_by_fkey", index: false)
@@ -394,7 +401,7 @@ model Transfers {
 
   @@unique([companyId, transferNo], map: "transfers_company_id_transfer_no_key")
   @@check(expression: sql`(from_site_id <> to_site_id)`, map: "transfers_check")
-  @@check(expression: sql`((status)::text = ANY ((ARRAY['IN_TRANSIT'::character varying, 'RECEIVED'::character varying, 'PARTIAL_DISCREPANCY'::character varying])::text[]))`, map: "transfers_status_check")
+  @@index([companyId, status, createdAt], map: "idx_transfers_company_status_created")
   @@map("transfers")
 }
 

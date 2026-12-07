@@ -219,6 +219,19 @@ async function readProductStock(
   );
 }
 
+async function readInTransitStock(token: string, productId: string): Promise<number> {
+  const response = await apiRequest(
+    'GET',
+    `/stock?productId=${encodeURIComponent(productId)}`,
+    token,
+  );
+  requireStatus(response, [200], `In-transit stock lookup for product ${productId}`);
+  const payload = asRecord(response.body, 'Stock lookup');
+  const inTransit = Number(payload.inTransit);
+  assert(Number.isInteger(inTransit), 'Stock API returned an invalid inTransit quantity');
+  return inTransit;
+}
+
 function stockQuantity(
   sites: Record<string, unknown>[],
   siteId: string,
@@ -397,15 +410,51 @@ async function run(): Promise<void> {
   );
 
   const burstTimestamp = Date.now();
+  const draftResponse = await apiRequest('POST', '/transfers', admin.token, {
+    transferNo: `GATE-${burstTimestamp}`,
+    fromSiteId: sourceSite.id,
+    toSiteId: destinationSite.id,
+    vehicleRef: 'ACCEPTANCE-GATE',
+    items: [{ productId: product.id, unitId: unit.id, quantity: 1 }],
+  });
+  requireStatus(draftResponse, [201], 'Transfer draft creation');
+  const draftPayload = asRecord(draftResponse.body, 'Transfer draft response');
+  const draftTransfer = asRecord(draftPayload.transfer, 'Transfer draft');
+  const transferId = requiredString(draftTransfer.id, 'Draft transfer id');
+  assert(draftTransfer.status === 'draft', 'New transfer was not created in draft status');
+
+  const draftDetailsResponse = await apiRequest(
+    'GET',
+    `/transfers/${encodeURIComponent(transferId)}`,
+    admin.token,
+  );
+  requireStatus(draftDetailsResponse, [200], 'Draft transfer detail lookup');
+  const draftDetails = asRecord(draftDetailsResponse.body, 'Draft transfer details');
+  const draftItems = arrayFrom(draftDetails.items, 'Draft transfer items', (item) =>
+    asRecord(item, 'Draft transfer item'),
+  );
+  assert(draftItems.length === 1, 'Draft transfer did not contain exactly one item');
+  const transferItemId = requiredString(draftItems[0].transferItemId, 'Transfer item id');
+  const inTransitBeforeDispatch = await readInTransitStock(admin.token, product.id);
+  const receiveDraft = await apiRequest(
+    'POST',
+    `/transfers/${encodeURIComponent(transferId)}/receive`,
+    admin.token,
+    { items: [{ transferItemId, receivedQty: 1 }] },
+  );
+  requireStatus(receiveDraft, [409], 'Receiving a draft transfer');
+  assert(
+    await readInTransitStock(admin.token, product.id) === inTransitBeforeDispatch,
+    'Attempting to receive a draft changed stock in transit',
+  );
+
   const burst = await Promise.all(
-    Array.from({ length: ACCEPTANCE_BURST_SIZE }, (_, index) =>
-      apiRequest('POST', '/transfers', admin.token, {
-        transferNo: `GATE-${burstTimestamp}-${index + 1}`,
-        fromSiteId: sourceSite.id,
-        toSiteId: destinationSite.id,
-        vehicleRef: 'ACCEPTANCE-GATE',
-        items: [{ productId: product.id, unitId: unit.id, quantity: 1 }],
-      }),
+    Array.from({ length: ACCEPTANCE_BURST_SIZE }, () =>
+      apiRequest(
+        'POST',
+        `/transfers/${encodeURIComponent(transferId)}/dispatch`,
+        admin.token,
+      ),
     ),
   );
   const winners = burst.filter((result) => result.status === 200 || result.status === 201);
@@ -422,9 +471,6 @@ async function run(): Promise<void> {
       otherStatuses.length === 0,
     `50-request burst expected 1 winner, 49 conflicts, 0 server errors; received ${winners.length} winner(s), ${conflicts.length} conflict(s), ${serverErrors.length} server error(s), ${otherStatuses.length} other response(s)`,
   );
-  const winningPayload = asRecord(winners[0].body, 'Winning transfer response');
-  const winningTransfer = asRecord(winningPayload.transfer, 'Winning transfer');
-  const transferId = requiredString(winningTransfer.id, 'Winning transfer id');
   await assertNoNegativeBalances(company.id);
   console.log(
     `PASS: ${ACCEPTANCE_BURST_SIZE}-request burst launched at ${new Date(burstTimestamp).toISOString()} produced one winner and 49 conflicts`,
@@ -437,16 +483,14 @@ async function run(): Promise<void> {
   );
   requireStatus(detailsResponse, [200], 'Winning transfer detail lookup');
   const transferDetails = asRecord(detailsResponse.body, 'Transfer details');
-  const transferItems = arrayFrom(
-    transferDetails.items,
-    'Winning transfer items',
-    (item) => asRecord(item, 'Transfer item'),
+  const transfer = asRecord(transferDetails.transfer, 'Transfer details');
+  assert(transfer.status === 'dispatched', 'Dispatch did not move transfer into dispatched status');
+  assert(Number(transfer.stockInTransit) === 1, 'Transfer details did not report one unit in transit');
+  assert(
+    await readInTransitStock(admin.token, product.id) === inTransitBeforeDispatch + 1,
+    'Stock API did not report the dispatched unit in transit',
   );
-  assert(transferItems.length === 1, 'Winning transfer did not contain exactly one item');
-  const transferItemId = requiredString(
-    transferItems[0].transferItemId,
-    'Winning transfer item id',
-  );
+  const transferItemId = requiredString(draftItems[0].transferItemId, 'Transfer item id');
 
   const stockBeforeReceive = await countSellableUnits(
     company.id,
@@ -460,6 +504,12 @@ async function run(): Promise<void> {
     { items: [{ transferItemId, receivedQty: 1 }] },
   );
   requireStatus(firstReceive, [200], 'First transfer receive');
+  const receivePayload = asRecord(firstReceive.body, 'Receive response');
+  assert(Number(receivePayload.stockInTransit) === 0, 'Receive response did not clear transfer stock in transit');
+  assert(
+    await readInTransitStock(admin.token, product.id) === inTransitBeforeDispatch,
+    'Receiving did not reduce stock in transit by exactly the dispatched quantity',
+  );
   const stockAfterReceive = await countSellableUnits(
     company.id,
     product.id,

@@ -6,6 +6,7 @@ import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import './TransfersPage.css'
 
 type TransferTab = 'dispatch' | 'incoming' | 'all'
+type TransferStatus = 'draft' | 'dispatched' | 'received'
 
 interface SiteOption {
   id: string
@@ -68,7 +69,7 @@ interface TransferDetails {
   transfer: {
     id: string
     transferNo: string
-    status: 'IN_TRANSIT' | 'RECEIVED' | 'PARTIAL_DISCREPANCY'
+    status: TransferStatus
     vehicleRef: string | null
     fromSiteId: string
     fromSiteCode: string
@@ -77,6 +78,7 @@ interface TransferDetails {
     toSiteCode: string
     toSiteName: string
     managerNote: string | null
+    stockInTransit: number
   }
   items: TransferItem[]
 }
@@ -87,7 +89,8 @@ interface TrackedTransfer {
   route: string
   courier: string
   count: number
-  status: 'IN_TRANSIT' | 'RECEIVED' | 'PARTIAL_DISCREPANCY'
+  status: TransferStatus
+  stockInTransit: number
   time: string
 }
 
@@ -156,7 +159,9 @@ export default function TransfersPage() {
     [],
   )
   const [dispatchError, setDispatchError] = useState('')
-  const [isDispatching, setIsDispatching] = useState(false)
+  const [isSavingDraft, setIsSavingDraft] = useState(false)
+  const [dispatchingTransferId, setDispatchingTransferId] = useState('')
+  const [transferActionError, setTransferActionError] = useState('')
   const [printNote, setPrintNote] = useState<PrintNote | null>(null)
 
   const [receiveTransferId, setReceiveTransferId] = useState('')
@@ -205,6 +210,44 @@ export default function TransfersPage() {
       setDispatchError(formatTransferError(error, 'dispatch'))
     }
   }, [])
+
+  const loadTransfers = useCallback(async () => {
+    const response = await apiRequest<{ items: Array<{
+      id: string
+      transferNo: string
+      status: TransferStatus
+      fromSiteCode: string
+      toSiteCode: string
+      vehicleRef: string | null
+      quantity: number
+      stockInTransit: number
+      updatedAt: string
+    }> }>('/transfers')
+    return response.items.map((transfer) => ({
+      id: transfer.id,
+      transferNo: transfer.transferNo,
+      route: `${transfer.fromSiteCode} → ${transfer.toSiteCode}`,
+      courier: transfer.vehicleRef || 'Direct Dispatch',
+      count: transfer.quantity,
+      status: transfer.status,
+      stockInTransit: transfer.stockInTransit,
+      time: new Date(transfer.updatedAt).toLocaleString(),
+    }))
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void loadTransfers()
+      .then((transfers) => {
+        if (active) setTrackedTransfers(transfers)
+      })
+      .catch((error: unknown) => {
+        if (active) setDispatchError(formatTransferError(error, 'dispatch'))
+      })
+    return () => {
+      active = false
+    }
+  }, [loadTransfers])
 
   useEffect(() => {
     let active = true
@@ -280,6 +323,11 @@ export default function TransfersPage() {
     }) ?? false
 
   useRealtimeEvent('transfer:updated', (payload) => {
+    void loadTransfers()
+      .then(setTrackedTransfers)
+      .catch((error: unknown) => {
+        setTransferActionError(formatTransferError(error, 'dispatch'))
+      })
     if (fromSiteId) {
       void loadAvailableUnits(fromSiteId)
     }
@@ -288,7 +336,9 @@ export default function TransfersPage() {
         `/transfers/${encodeURIComponent(payload.transferId)}`,
       )
         .then((details) => setReceiveData(details))
-        .catch(() => {})
+        .catch((error: unknown) => {
+          setReceiveError(formatTransferError(error, 'receive'))
+        })
     }
     if (payload.transferId) {
       setTrackedTransfers((current) =>
@@ -297,6 +347,7 @@ export default function TransfersPage() {
             ? {
                 ...t,
                 status: payload.status as TrackedTransfer['status'],
+              stockInTransit: payload.status === 'dispatched' ? t.count : 0,
                 time: 'Just now',
               }
             : t,
@@ -502,24 +553,29 @@ export default function TransfersPage() {
     showToast('Removed item from dispatch queue')
   }
 
-  async function handleDispatchSubmit() {
+  async function handleSaveDraft() {
     setDispatchError('')
     if (!fromSite || !toSite || fromSite.id === toSite.id) {
       setDispatchError('Select distinct From Site and To Site locations.')
       return
     }
     if (queuedItems.length === 0) {
-      setDispatchError('Queue at least one unit or SKU before dispatching.')
+      setDispatchError('Queue at least one unit or SKU before saving a draft.')
       return
     }
 
     const effectiveTransferNo =
       transferNo.trim() || `TRF-${String(Date.now()).slice(-6)}`
 
-    setIsDispatching(true)
+    setIsSavingDraft(true)
     try {
       const response = await apiRequest<{
-        transfer: { id: string; transfer_no: string; status: string }
+        transfer: {
+          id: string
+          transferNo: string
+          status: TransferStatus
+          stockInTransit: number
+        }
       }>('/transfers', {
         method: 'POST',
         body: JSON.stringify({
@@ -535,7 +591,7 @@ export default function TransfersPage() {
         }),
       })
 
-      const finalNo = response.transfer.transfer_no || effectiveTransferNo
+      const finalNo = response.transfer.transferNo || effectiveTransferNo
       const totalCount = queuedItems.reduce(
         (sum, item) => sum + item.quantity,
         0,
@@ -561,27 +617,52 @@ export default function TransfersPage() {
           route: `${fromSite.code} → ${toSite.code}`,
           courier: vehicleRef.trim() || 'Direct Dispatch',
           count: totalCount,
-          status: 'IN_TRANSIT',
+          status: 'draft',
+          stockInTransit: 0,
           time: 'Just now',
         },
         ...prev,
       ])
 
-      const dispatchedUnitIds = new Set(
-        queuedItems.map((q) => q.unitId).filter(Boolean),
-      )
-      setAvailableUnits((current) =>
-        current.filter((unit) => !dispatchedUnitIds.has(unit.unitId)),
-      )
-
       setQueuedItems([])
       setTransferNo('')
       setVehicleRef('')
-      showToast(`Dispatched ${finalNo} (${totalCount} units)`)
+      setActiveTab('all')
+      showToast(`Saved draft ${finalNo} (${totalCount} units)`)
     } catch (error) {
       setDispatchError(formatTransferError(error, 'dispatch'))
     } finally {
-      setIsDispatching(false)
+      setIsSavingDraft(false)
+    }
+  }
+
+  async function handleDispatchTransfer(transferId: string) {
+    setTransferActionError('')
+    setDispatchingTransferId(transferId)
+    try {
+      const result = await apiRequest<{
+        transfer: { status: TransferStatus; stockInTransit: number }
+      }>(`/transfers/${encodeURIComponent(transferId)}/dispatch`, {
+        method: 'POST',
+      })
+      setTrackedTransfers((current) =>
+        current.map((transfer) =>
+          transfer.id === transferId
+            ? {
+                ...transfer,
+                status: result.transfer.status,
+                stockInTransit: result.transfer.stockInTransit,
+                time: 'Just now',
+              }
+            : transfer,
+        ),
+      )
+      if (fromSiteId) void loadAvailableUnits(fromSiteId)
+      showToast(`Dispatched transfer (${result.transfer.stockInTransit} units in transit)`)
+    } catch (error) {
+      setTransferActionError(formatTransferError(error, 'dispatch'))
+    } finally {
+      setDispatchingTransferId('')
     }
   }
 
@@ -644,7 +725,8 @@ export default function TransfersPage() {
     try {
       const result = await apiRequest<{
         transferId: string
-        status: 'RECEIVED' | 'PARTIAL_DISCREPANCY'
+        status: TransferStatus
+        stockInTransit: number
       }>(
         `/transfers/${encodeURIComponent(receiveData.transfer.id)}/receive`,
         {
@@ -673,14 +755,23 @@ export default function TransfersPage() {
         current
           ? {
               ...current,
-              transfer: { ...current.transfer, status: result.status },
+              transfer: {
+                ...current.transfer,
+                status: result.status,
+                stockInTransit: result.stockInTransit,
+              },
             }
           : current,
       )
       setTrackedTransfers((prev) =>
         prev.map((t) =>
           t.id === receiveData.transfer.id
-            ? { ...t, status: result.status, time: 'Just now' }
+            ? {
+                ...t,
+                status: result.status,
+                stockInTransit: result.stockInTransit,
+                time: 'Just now',
+              }
             : t,
         ),
       )
@@ -693,7 +784,7 @@ export default function TransfersPage() {
   }
 
   const activeInTransit = trackedTransfers.filter(
-    (t) => t.status === 'IN_TRANSIT',
+    (t) => t.status === 'dispatched',
   )
   const totalQueuedUnits = queuedItems.reduce(
     (sum, item) => sum + item.quantity,
@@ -1036,8 +1127,8 @@ export default function TransfersPage() {
 
               <button
                 className="tr-btn-primary"
-                disabled={isDispatching || queuedItems.length === 0}
-                onClick={() => void handleDispatchSubmit()}
+                disabled={isSavingDraft || queuedItems.length === 0}
+                onClick={() => void handleSaveDraft()}
                 type="button"
               >
                 <svg
@@ -1056,9 +1147,7 @@ export default function TransfersPage() {
                   <rect width="12" height="8" x="6" y="14" />
                 </svg>
                 <span>
-                  {isDispatching
-                    ? 'Dispatching…'
-                    : 'Dispatch Stock & Print Challan'}
+                  {isSavingDraft ? 'Saving…' : 'Save Transfer Draft'}
                 </span>
               </button>
             </footer>
@@ -1081,8 +1170,8 @@ export default function TransfersPage() {
 
             {activeInTransit.length === 0 ? (
               <p className="tr-card-subtitle">
-                No session dispatches in transit yet. Use &ldquo;Incoming to My
-                Site&rdquo; to load any transfer ID for receiving.
+                No stock is currently in transit. Dispatch a saved draft or use
+                &ldquo;Incoming to My Site&rdquo; to load a transfer for receiving.
               </p>
             ) : (
               <ul className="tr-transit-list">
@@ -1102,7 +1191,7 @@ export default function TransfersPage() {
                       </button>
                       <span className="tr-badge-warning">
                         <span aria-hidden="true" className="tr-badge-dot" />
-                        <span>IN-TRANSIT</span>
+                        <span>dispatched</span>
                       </span>
                     </div>
                     <p className="tr-transit-route">{t.route}</p>
@@ -1110,6 +1199,9 @@ export default function TransfersPage() {
                       <span>
                         {t.courier} •{' '}
                         <span className="tr-mono">{t.count} units</span>
+                      </span>
+                      <span className="tr-mono">
+                        {t.stockInTransit} in transit
                       </span>
                       <span className="tr-mono">{t.time}</span>
                     </div>
@@ -1193,7 +1285,7 @@ export default function TransfersPage() {
                 </div>
                 <span
                   className={
-                    receiveData.transfer.status === 'RECEIVED'
+                    receiveData.transfer.status === 'received'
                       ? 'tr-badge-success'
                       : 'tr-badge-warning'
                   }
@@ -1202,6 +1294,12 @@ export default function TransfersPage() {
                   <span>{receiveData.transfer.status}</span>
                 </span>
               </div>
+
+              {receiveData.transfer.status === 'dispatched' && (
+                <div className="tr-alert tr-alert--warning" role="status">
+                  Stock in transit: {receiveData.transfer.stockInTransit} units
+                </div>
+              )}
 
               <div className="tr-table-wrap">
                 <table className="tr-table">
@@ -1291,7 +1389,7 @@ export default function TransfersPage() {
                 <button
                   className="tr-btn-primary"
                   disabled={
-                    isReceiving || receiveData.transfer.status !== 'IN_TRANSIT'
+                    isReceiving || receiveData.transfer.status !== 'dispatched'
                   }
                   type="submit"
                 >
@@ -1312,13 +1410,19 @@ export default function TransfersPage() {
         >
           <header className="tr-card-header">
             <div>
-              <h2 className="tr-card-title">All Session Transfers &amp; Challans</h2>
+              <h2 className="tr-card-title">All Transfers &amp; Challans</h2>
               <p className="tr-card-subtitle">
                 Audit log of inter-store dispatches and printable stock transfer
                 challans.
               </p>
             </div>
           </header>
+
+          {transferActionError && (
+            <div className="tr-alert tr-alert--error" role="alert">
+              {transferActionError}
+            </div>
+          )}
 
           {printNote && (
             <div className="tr-print-note">
@@ -1378,14 +1482,18 @@ export default function TransfersPage() {
                     Units
                   </th>
                   <th scope="col">Status</th>
+                  <th className="right" scope="col">
+                    Stock in Transit
+                  </th>
                   <th scope="col">Updated</th>
+                  <th scope="col">Action</th>
                 </tr>
               </thead>
               <tbody>
                 {trackedTransfers.length === 0 ? (
                   <tr>
-                    <td className="tr-empty-cell" colSpan={6}>
-                      No transfers dispatched or received in this session yet.
+                    <td className="tr-empty-cell" colSpan={8}>
+                      No transfers have been created yet.
                     </td>
                   </tr>
                 ) : (
@@ -1410,7 +1518,7 @@ export default function TransfersPage() {
                       <td>
                         <span
                           className={
-                            t.status === 'RECEIVED'
+                            t.status === 'received'
                               ? 'tr-badge-success'
                               : 'tr-badge-warning'
                           }
@@ -1419,7 +1527,36 @@ export default function TransfersPage() {
                           <span>{t.status}</span>
                         </span>
                       </td>
+                      <td className="right tr-mono">{t.stockInTransit}</td>
                       <td className="tr-mono tr-cell-muted">{t.time}</td>
+                      <td>
+                        {t.status === 'draft' ? (
+                          <button
+                            className="tr-btn-secondary"
+                            disabled={dispatchingTransferId === t.id}
+                            onClick={() => void handleDispatchTransfer(t.id)}
+                            type="button"
+                          >
+                            {dispatchingTransferId === t.id
+                              ? 'Dispatching…'
+                              : 'Dispatch'}
+                          </button>
+                        ) : t.status === 'dispatched' ? (
+                          <button
+                            className="tr-btn-secondary"
+                            onClick={() => {
+                              setReceiveTransferId(t.id)
+                              setActiveTab('incoming')
+                              void loadTransferById(t.id)
+                            }}
+                            type="button"
+                          >
+                            Receive
+                          </button>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}

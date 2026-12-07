@@ -88,6 +88,25 @@
   "domain": {
     "namespaces": {
       "public": {
+        "enum": {
+          "TransferStatus": {
+            "codecId": "pg/text@1",
+            "members": [
+              {
+                "name": "draft",
+                "value": "draft"
+              },
+              {
+                "name": "dispatched",
+                "value": "dispatched"
+              },
+              {
+                "name": "received",
+                "value": "received"
+              }
+            ]
+          }
+        },
         "models": {
           "Companies": {
             "fields": {
@@ -3253,8 +3272,18 @@
                   "kind": "scalar"
                 }
               },
-              "dispatchedAt": {
+              "createdAt": {
                 "nullable": false,
+                "type": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "precision": 6
+                  }
+                }
+              },
+              "dispatchedAt": {
+                "nullable": true,
                 "type": {
                   "codecId": "pg/timestamptz-date@1",
                   "kind": "scalar",
@@ -3311,11 +3340,14 @@
               "status": {
                 "nullable": false,
                 "type": {
-                  "codecId": "sql/varchar@1",
-                  "kind": "scalar",
-                  "typeParams": {
-                    "length": 28
-                  }
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                },
+                "valueSet": {
+                  "entityKind": "enum",
+                  "entityName": "TransferStatus",
+                  "namespaceId": "public",
+                  "plane": "domain"
                 }
               },
               "toSiteId": {
@@ -3447,6 +3479,9 @@
               "fields": {
                 "companyId": {
                   "column": "company_id"
+                },
+                "createdAt": {
+                  "column": "created_at"
                 },
                 "dispatchedAt": {
                   "column": "dispatched_at"
@@ -6574,8 +6609,9 @@
                   "name": "transfers_check"
                 },
                 {
-                  "expression": "((status)::text = ANY ((ARRAY['IN_TRANSIT'::character varying, 'RECEIVED'::character varying, 'PARTIAL_DISCREPANCY'::character varying])::text[]))",
-                  "name": "transfers_status_check"
+                  "expression": "\"status\" IN ('draft', 'dispatched', 'received')",
+                  "name": "transfers_status_check_78b7872c",
+                  "prefix": "transfers_status_check"
                 }
               ],
               "columns": {
@@ -6584,7 +6620,7 @@
                   "dataType": "pg/uuid",
                   "nullable": false
                 },
-                "dispatched_at": {
+                "created_at": {
                   "codecId": "pg/timestamptz-date@1",
                   "dataType": "pg/timestamptz",
                   "default": {
@@ -6592,6 +6628,14 @@
                     "kind": "function"
                   },
                   "nullable": false,
+                  "typeParams": {
+                    "precision": 6
+                  }
+                },
+                "dispatched_at": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "dataType": "pg/timestamptz",
+                  "nullable": true,
                   "typeParams": {
                     "precision": 6
                   }
@@ -6634,15 +6678,18 @@
                   "nullable": true
                 },
                 "status": {
-                  "codecId": "sql/varchar@1",
-                  "dataType": "pg/varchar",
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
                   "default": {
                     "kind": "literal",
-                    "value": "IN_TRANSIT"
+                    "value": "draft"
                   },
                   "nullable": false,
-                  "typeParams": {
-                    "length": 28
+                  "valueSet": {
+                    "entityKind": "valueSet",
+                    "entityName": "TransferStatus",
+                    "namespaceId": "public",
+                    "plane": "storage"
                   }
                 },
                 "to_site_id": {
@@ -6760,7 +6807,17 @@
                   }
                 }
               ],
-              "indexes": [],
+              "indexes": [
+                {
+                  "columns": [
+                    "company_id",
+                    "status",
+                    "created_at"
+                  ],
+                  "name": "idx_transfers_company_status_created",
+                  "unique": false
+                }
+              ],
               "primaryKey": {
                 "columns": [
                   "id"
@@ -7165,13 +7222,23 @@
                 }
               ]
             }
+          },
+          "valueSet": {
+            "TransferStatus": {
+              "kind": "valueSet",
+              "values": [
+                "draft",
+                "dispatched",
+                "received"
+              ]
+            }
           }
         },
         "id": "public",
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "40b355041948bda415720d354da75a958973bfe59c910a75a0180480c7ef4c02"
+    "storageHash": "7a72da4a7f61fd38d9a78221af939c7a195cba4a646552d28a819899f878ca1a"
   },
   "capabilities": {
     "postgres": {

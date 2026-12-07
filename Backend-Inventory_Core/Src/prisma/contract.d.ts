@@ -18,7 +18,7 @@ import type {
 } from '@prisma/orm-postgres/contract-types';
 
 export type StorageHash =
-  StorageHashBase<'40b355041948bda415720d354da75a958973bfe59c910a75a0180480c7ef4c02'>;
+  StorageHashBase<'7a72da4a7f61fd38d9a78221af939c7a195cba4a646552d28a819899f878ca1a'>;
 export type ExecutionHash = ExecutionHashBase<string>;
 export type ProfileHash =
   ProfileHashBase<'3916f444a8a17ad749191acf9e08dad97d1a327b88c2f1d45d12f240296aa8b2'>;
@@ -269,7 +269,18 @@ type DefaultLiteralValue<CodecId extends string, Encoded> = CodecId extends keyo
   : Encoded;
 type ParameterizedOutputTypeFunctions = PgParameterizedOutputTypes;
 
-type FieldTypeOverrides = {};
+type FieldTypeOverrides = {
+  readonly public: {
+    readonly models: {
+      readonly Transfers: {
+        readonly status: {
+          readonly output: 'draft' | 'dispatched' | 'received';
+          readonly input: 'draft' | 'dispatched' | 'received';
+        };
+      };
+    };
+  };
+};
 export type FieldOutputTypes = FieldTypesFromDomain<
   ContractBase['domain']['namespaces'],
   CodecTypes,
@@ -286,7 +297,16 @@ export type FieldInputTypes = FieldTypesFromDomain<
   'input',
   ContractBase['storage']['namespaces']
 >;
-type ColumnTypeOverrides = {};
+type ColumnTypeOverrides = {
+  readonly public: {
+    readonly transfers: {
+      readonly status: {
+        readonly output: 'draft' | 'dispatched' | 'received';
+        readonly input: 'draft' | 'dispatched' | 'received';
+      };
+    };
+  };
+};
 export type StorageColumnTypes = ColumnTypesFromStorage<
   ContractBase['storage'],
   CodecTypes,
@@ -627,6 +647,7 @@ export namespace Models {
   };
   export type public_Transfers = {
     companyId: FieldOutputTypes['public']['Transfers']['companyId'];
+    createdAt: FieldOutputTypes['public']['Transfers']['createdAt'];
     dispatchedAt: FieldOutputTypes['public']['Transfers']['dispatchedAt'];
     dispatchedBy: FieldOutputTypes['public']['Transfers']['dispatchedBy'];
     fromSiteId: FieldOutputTypes['public']['Transfers']['fromSiteId'];
@@ -2741,11 +2762,18 @@ type ContractBase = Omit<
                   readonly nullable: false;
                   readonly many: false;
                 };
-                readonly dispatched_at: {
+                readonly created_at: {
                   readonly dataType: 'pg/timestamptz';
                   readonly codecId: 'pg/timestamptz-date@1';
                   readonly nullable: false;
                   readonly default: { readonly kind: 'function'; readonly expression: 'now()' };
+                  readonly typeParams: { readonly precision: 6 };
+                  readonly many: false;
+                };
+                readonly dispatched_at: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: true;
                   readonly typeParams: { readonly precision: 6 };
                   readonly many: false;
                 };
@@ -2791,14 +2819,13 @@ type ContractBase = Omit<
                   readonly many: false;
                 };
                 readonly status: {
-                  readonly dataType: 'pg/varchar';
-                  readonly codecId: 'sql/varchar@1';
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
                   readonly nullable: false;
                   readonly default: {
                     readonly kind: 'literal';
-                    readonly value: DefaultLiteralValue<'sql/varchar@1', 'IN_TRANSIT'>;
+                    readonly value: DefaultLiteralValue<'pg/text@1', 'draft'>;
                   };
-                  readonly typeParams: { readonly length: 28 };
                   readonly many: false;
                 };
                 readonly to_site_id: {
@@ -2829,7 +2856,13 @@ type ContractBase = Omit<
                   readonly name: 'transfers_company_id_transfer_no_key';
                 },
               ];
-              indexes: readonly [];
+              indexes: readonly [
+                {
+                  readonly name: 'idx_transfers_company_status_created';
+                  readonly columns: readonly ['company_id', 'status', 'created_at'];
+                  readonly unique: false;
+                },
+              ];
               foreignKeys: readonly [
                 {
                   readonly source: {
@@ -3209,6 +3242,12 @@ type ContractBase = Omit<
                   readonly name: 'users_company_id_fkey';
                 },
               ];
+            };
+          };
+          readonly valueSet: {
+            readonly TransferStatus: {
+              readonly kind: 'valueSet';
+              readonly values: readonly ['draft', 'dispatched', 'received'];
             };
           };
         };
@@ -5423,8 +5462,16 @@ type ContractBase = Omit<
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
               };
-              readonly dispatchedAt: {
+              readonly createdAt: {
                 readonly nullable: false;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 6 };
+                };
+              };
+              readonly dispatchedAt: {
+                readonly nullable: true;
                 readonly type: {
                   readonly kind: 'scalar';
                   readonly codecId: 'pg/timestamptz-date@1';
@@ -5461,11 +5508,7 @@ type ContractBase = Omit<
               };
               readonly status: {
                 readonly nullable: false;
-                readonly type: {
-                  readonly kind: 'scalar';
-                  readonly codecId: 'sql/varchar@1';
-                  readonly typeParams: { readonly length: 28 };
-                };
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
               };
               readonly toSiteId: {
                 readonly nullable: false;
@@ -5566,6 +5609,7 @@ type ContractBase = Omit<
               readonly namespaceId: 'public';
               readonly fields: {
                 readonly companyId: { readonly column: 'company_id' };
+                readonly createdAt: { readonly column: 'created_at' };
                 readonly dispatchedAt: { readonly column: 'dispatched_at' };
                 readonly dispatchedBy: { readonly column: 'dispatched_by' };
                 readonly fromSiteId: { readonly column: 'from_site_id' };
@@ -5973,6 +6017,23 @@ type ContractBase = Omit<
               };
             };
           };
+        };
+        readonly enum: {
+          readonly TransferStatus: {
+            readonly codecId: 'pg/text@1';
+            readonly members: readonly [
+              { readonly name: 'draft'; readonly value: 'draft' },
+              { readonly name: 'dispatched'; readonly value: 'dispatched' },
+              { readonly name: 'received'; readonly value: 'received' },
+            ];
+          };
+        };
+        readonly enumMemberTypes?: {
+          readonly TransferStatus: readonly [
+            { readonly name: 'draft'; readonly value: 'draft' },
+            { readonly name: 'dispatched'; readonly value: 'dispatched' },
+            { readonly name: 'received'; readonly value: 'received' },
+          ];
         };
       };
     };
