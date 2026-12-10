@@ -47,8 +47,8 @@ router.get('/', requireAuth, async (req, res) => {
             s.code AS site_code, s.name AS site_name,
             p.id AS product_id, p.sku, p.brand, p.category, p.model_name, p.variant_spec, p.mrp, p.is_serialized, p.is_discontinued
      FROM inventory_units u
-     JOIN products p ON p.id = u.product_id
-     LEFT JOIN sites s ON s.id = u.site_id
+     JOIN products p ON p.id = u.product_id AND p.company_id = u.company_id
+     LEFT JOIN sites s ON s.id = u.site_id AND s.company_id = u.company_id
      WHERE u.company_id = $1
        ${unitSiteCondition}
        AND (

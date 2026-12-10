@@ -155,6 +155,9 @@ async function resolveVariantAndProduct(
     if (res.rowCount === 0) {
       throw httpError('Item variant not found in company scope', 404);
     }
+    if (productId && productId !== res.rows[0].product_id) {
+      throw httpError('Item variant does not belong to the specified product', 400);
+    }
     return { itemVariantId: res.rows[0].id, productId: res.rows[0].product_id };
   }
 
@@ -265,13 +268,58 @@ async function appendMovementWithClient(
     input.productId,
   );
 
+  const productRes = await client.query<{ is_serialized: boolean }>(
+    'SELECT is_serialized FROM products WHERE id = $1 AND company_id = $2',
+    [resolved.productId, companyId],
+  );
+  if (!productRes.rows[0]) throw httpError('Product not found in company scope', 404);
+  if (productRes.rows[0].is_serialized !== Boolean(unitId)) {
+    throw httpError('Serialized movements require a unit; quantity-tracked movements cannot specify one', 400);
+  }
+
   if (unitId) {
-    const unitRes = await client.query(
-      `SELECT id FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE`,
-      [unitId, companyId],
+    const unitRes = await client.query<{ id: string; status: string; site_id: string | null; location_id: string | null }>(
+      `SELECT id, status, site_id, location_id FROM inventory_units
+       WHERE id = $1 AND company_id = $2 AND product_id = $3 FOR UPDATE`,
+      [unitId, companyId, resolved.productId],
     );
     if (unitRes.rowCount === 0) {
       throw httpError('Inventory unit not found in company scope', 404);
+    }
+    if (Math.abs(deltaQty) !== 1) {
+      throw httpError('A serialized movement must represent exactly one unit', 400);
+    }
+    if (deltaQty > 0) {
+      const unit = unitRes.rows[0];
+      const expectedStatus = unit.status === 'AVAILABLE' ? 'SEALED' : unit.status;
+      if (expectedStatus !== stockStatus ||
+          (unit.status !== 'IN_TRANSIT' &&
+            (unit.site_id !== siteId || unit.location_id !== locationId))) {
+        throw httpError('Unit state or location does not match the movement', 409);
+      }
+    }
+    const unitBalances = await client.query<{
+      site_id: string;
+      location_id: string | null;
+      stock_status: string;
+      quantity: number;
+    }>(
+      `SELECT site_id, location_id, stock_status, SUM(delta_qty)::int AS quantity
+       FROM stock_movements WHERE company_id = $1 AND unit_id = $2
+       GROUP BY site_id, location_id, stock_status HAVING SUM(delta_qty) <> 0`,
+      [companyId, unitId],
+    );
+    if (deltaQty > 0 && unitBalances.rows.length !== 0) {
+      throw httpError('Unit already has an outstanding stock location or state', 409);
+    }
+    if (deltaQty < 0 && (
+      unitBalances.rows.length !== 1 ||
+      unitBalances.rows[0].quantity !== 1 ||
+      unitBalances.rows[0].site_id !== siteId ||
+      unitBalances.rows[0].location_id !== locationId ||
+      unitBalances.rows[0].stock_status !== stockStatus
+    )) {
+      throw httpError('Unit stock location or state does not match the movement', 409);
     }
   }
 
@@ -429,10 +477,10 @@ export async function deriveStockOnHand(
        sm.stock_status AS "stockStatus",
        SUM(sm.delta_qty)::int AS quantity
      FROM stock_movements sm
-     JOIN sites s ON s.id = sm.site_id
-     LEFT JOIN locations l ON l.id = sm.location_id
-     JOIN item_variants iv ON iv.id = sm.item_variant_id
-     LEFT JOIN products p ON p.id = sm.product_id
+     JOIN sites s ON s.id = sm.site_id AND s.company_id = sm.company_id
+     LEFT JOIN locations l ON l.id = sm.location_id AND l.company_id = sm.company_id
+     JOIN item_variants iv ON iv.id = sm.item_variant_id AND iv.company_id = sm.company_id
+     LEFT JOIN products p ON p.id = sm.product_id AND p.company_id = sm.company_id
      WHERE ${conditions.join(' AND ')}
      GROUP BY
        sm.company_id, sm.site_id, s.code, s.name, s.site_type,
@@ -544,11 +592,11 @@ export async function listMovements(
        u.full_name AS "actorName",
        u.email AS "actorEmail"
      FROM stock_movements sm
-     JOIN sites s ON s.id = sm.site_id
-     LEFT JOIN locations l ON l.id = sm.location_id
-     JOIN item_variants iv ON iv.id = sm.item_variant_id
-     LEFT JOIN products p ON p.id = sm.product_id
-     JOIN users u ON u.id = sm.actor_user_id
+     JOIN sites s ON s.id = sm.site_id AND s.company_id = sm.company_id
+     LEFT JOIN locations l ON l.id = sm.location_id AND l.company_id = sm.company_id
+     JOIN item_variants iv ON iv.id = sm.item_variant_id AND iv.company_id = sm.company_id
+     LEFT JOIN products p ON p.id = sm.product_id AND p.company_id = sm.company_id
+     JOIN users u ON u.id = sm.actor_user_id AND u.company_id = sm.company_id
      WHERE ${conditions.join(' AND ')}
      ORDER BY sm.created_at DESC, sm.id DESC
      LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
@@ -564,8 +612,8 @@ export async function listMovements(
 }
 
 /**
- * Reconciles derived SUM(delta_qty) from stock_movements against the latest
- * materialized running_balance in stock_ledger and reports any discrepancies.
+ * Compares on-site movements (excluding in-transit stock) with the latest
+ * materialized site balance in stock_ledger.
  */
 export async function reconcileStockWithLedger(
   companyId: string,
@@ -579,7 +627,7 @@ export async function reconcileStockWithLedger(
     `WITH movement_sums AS (
        SELECT site_id, product_id, COALESCE(SUM(delta_qty), 0)::int AS derived_qty
        FROM stock_movements
-       WHERE company_id = $1 AND product_id IS NOT NULL ${siteClause}
+       WHERE company_id = $1 AND product_id IS NOT NULL AND stock_status <> 'IN_TRANSIT' ${siteClause}
        GROUP BY site_id, product_id
      ),
      latest_running AS (

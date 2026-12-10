@@ -53,7 +53,7 @@ export interface CountEscalatedPayload {
   countId: string;
   siteId: string;
   scopeLabel?: string;
-  status: 'SUBMITTED' | 'APPROVED';
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
   requiresEscalation: boolean;
   timestamp: string;
 }

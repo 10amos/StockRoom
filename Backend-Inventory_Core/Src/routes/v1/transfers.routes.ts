@@ -1,11 +1,43 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import type { PoolClient } from 'pg';
 import { pgPool } from '../../config/db';
 import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/auth';
 import { emitStockUpdated, emitTransferUpdated } from '../../realtime/socket';
 import { appendMovement } from '../../services/movement-ledger.service';
 
 const router = Router();
+
+async function appendTransferLedger(
+  client: PoolClient,
+  input: { companyId: string; productId: string; siteId: string; delta: number; transferNo: string; userId: string; unitId?: string },
+) {
+  const { companyId, productId, siteId, delta, transferNo, userId, unitId } = input;
+  const balance = await client.query<{ balance: number }>(
+    `SELECT running_balance::int AS balance FROM stock_ledger
+     WHERE company_id = $1 AND product_id = $2 AND site_id = $3
+     ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
+    [companyId, productId, siteId],
+  );
+  const nextBalance = (balance.rows[0]?.balance ?? 0) + delta;
+  if (nextBalance < 0) {
+    throw Object.assign(new Error('Insufficient stock in the origin site ledger'), { statusCode: 409 });
+  }
+  // Multiple lines in one transaction must remain ordered for latest-balance readers.
+  await client.query(
+    `INSERT INTO stock_ledger (
+       company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
+       reason_code, reference_no, actor_user_id, unit_id, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+       GREATEST(clock_timestamp(), COALESCE(
+         (SELECT MAX(created_at) + INTERVAL '1 microsecond' FROM stock_ledger
+          WHERE company_id = $1 AND product_id = $2 AND site_id = $3),
+         clock_timestamp()
+       )))`,
+    [companyId, productId, siteId, delta < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN',
+      delta, nextBalance, delta < 0 ? 'TRANSFER_DISPATCH' : 'TRANSFER_RECEIVE', transferNo, userId, unitId ?? null],
+  );
+}
 
 router.get('/sites', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
   const { companyId, role, assignedSiteIds } = req.auth!;
@@ -39,7 +71,7 @@ router.get('/available-units', requireAuth, requireRoles('ADMINISTRATOR', 'CENTR
      FROM inventory_units u
      JOIN products p ON p.id = u.product_id
      WHERE u.company_id = $1 AND u.site_id = $2
-       AND u.status IN ('SEALED', 'OPEN_BOX', 'DEMO')
+       AND u.status IN ('AVAILABLE', 'SEALED')
        AND u.needs_correction = FALSE
        AND ($3::uuid IS NULL OR u.product_id = $3)
      ORDER BY p.sku, u.created_at`,
@@ -57,6 +89,7 @@ const dispatchSchema = z.object({
     z.object({
       productId: z.string().uuid(),
       unitId: z.string().uuid().optional(),
+      sourceLocationId: z.string().uuid().nullable().optional(),
       quantity: z.number().int().positive().default(1),
     })
   ).min(1),
@@ -75,7 +108,15 @@ router.get('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STO
               THEN COALESCE(SUM(ti.dispatched_qty), 0)::int
               ELSE 0
             END AS "stockInTransit",
-            COALESCE(t.received_at, t.dispatched_at, t.created_at) AS "updatedAt"
+            COALESCE(t.received_at, t.dispatched_at, t.created_at) AS "updatedAt",
+            COALESCE((SELECT ARRAY_AGG(DISTINCT l.name ORDER BY l.name)
+                      FROM transfer_items sti
+                      JOIN locations l ON l.id = sti.source_location_id AND l.company_id = t.company_id
+                      WHERE sti.transfer_id = t.id), ARRAY[]::text[]) AS "sourceLocations",
+            (SELECT l.name FROM locations l
+              WHERE l.company_id = t.company_id AND l.site_id = t.to_site_id
+                AND l.is_active = TRUE AND l.is_default = TRUE
+              ORDER BY l.id LIMIT 1) AS "destinationLocation"
      FROM transfers t
      JOIN sites fs ON fs.id = t.from_site_id
      JOIN sites ts ON ts.id = t.to_site_id
@@ -101,12 +142,13 @@ router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', '
             t.received_at AS "receivedAt", t.received_by AS "receivedBy",
             t.created_at AS "createdAt",
             ti.id AS "transferItemId", ti.product_id AS "productId",
-            ti.unit_id AS "unitId", ti.dispatched_qty AS "dispatchedQty",
+            ti.unit_id AS "unitId", ti.source_location_id AS "sourceLocationId",
+            ti.dispatched_qty AS "dispatchedQty",
             ti.received_qty AS "receivedQty", ti.discrepancy_note AS "discrepancyNote",
             p.sku, p.brand, p.model_name AS "modelName",
             p.variant_spec AS "variantSpec", p.is_serialized AS "isSerialized",
             u.imei_primary AS "imeiPrimary", u.imei_secondary AS "imeiSecondary",
-            u.serial_number AS "serialNumber"
+            u.serial_number AS "serialNumber", u.status AS "unitStatus"
      FROM transfers t
      JOIN sites fs ON fs.id = t.from_site_id
      JOIN sites ts ON ts.id = t.to_site_id
@@ -139,15 +181,18 @@ router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', '
   );
 
   const { transferItemId: _itemId, productId: _productId, unitId: _unitId,
+    sourceLocationId: _sourceLocationId,
     dispatchedQty: _dispatchedQty, receivedQty: _receivedQty,
     discrepancyNote: _discrepancyNote, sku: _sku, brand: _brand,
     modelName: _modelName, variantSpec: _variantSpec, isSerialized: _isSerialized,
     imeiPrimary: _imeiPrimary, imeiSecondary: _imeiSecondary, serialNumber: _serialNumber,
+    unitStatus: _unitStatus,
     ...transfer } = rows[0];
   const items = rows.map((row) => ({
     transferItemId: row.transferItemId,
     productId: row.productId,
     unitId: row.unitId,
+    sourceLocationId: row.sourceLocationId,
     dispatchedQty: row.dispatchedQty,
     receivedQty: row.receivedQty,
     discrepancyNote: row.discrepancyNote,
@@ -159,6 +204,7 @@ router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', '
     imeiPrimary: row.imeiPrimary,
     imeiSecondary: row.imeiSecondary,
     serialNumber: row.serialNumber,
+    unitStatus: row.unitStatus,
   }));
   res.json({ transfer: { ...transfer, stockInTransit: transitRes.rows[0].stockInTransit }, items });
 });
@@ -230,19 +276,32 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
         );
       }
       if (item.unitId) {
+        if (item.sourceLocationId) {
+          throw Object.assign(new Error('Serialized units use their recorded location'), { statusCode: 400 });
+        }
         const unitResult = await client.query(
           `SELECT id FROM inventory_units
-           WHERE id = $1 AND company_id = $2 AND product_id = $3 AND site_id = $4`,
+           WHERE id = $1 AND company_id = $2 AND product_id = $3 AND site_id = $4
+             AND status IN ('AVAILABLE', 'SEALED') AND needs_correction = FALSE`,
           [item.unitId, companyId, item.productId, fromSiteId]
         );
         if (unitResult.rowCount === 0) {
           throw Object.assign(new Error('Serialized unit is not available at the origin site'), { statusCode: 409 });
         }
+      } else if (item.sourceLocationId) {
+        const locationResult = await client.query(
+          `SELECT id FROM locations
+           WHERE id = $1 AND company_id = $2 AND site_id = $3 AND is_active = TRUE`,
+          [item.sourceLocationId, companyId, fromSiteId],
+        );
+        if (!locationResult.rowCount) {
+          throw Object.assign(new Error('Source location is not active or does not belong to the origin site'), { statusCode: 400 });
+        }
       }
       await client.query(
-        `INSERT INTO transfer_items (transfer_id, product_id, unit_id, dispatched_qty)
-         VALUES ($1, $2, $3, $4)`,
-        [transfer.id, item.productId, item.unitId || null, item.unitId ? 1 : item.quantity]
+        `INSERT INTO transfer_items (transfer_id, product_id, unit_id, dispatched_qty, source_location_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [transfer.id, item.productId, item.unitId || null, item.unitId ? 1 : item.quantity, item.sourceLocationId ?? null]
       );
     }
 
@@ -287,7 +346,7 @@ router.post('/:id/dispatch', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL
     }
 
     const itemResult = await client.query(
-      `SELECT id, product_id, unit_id, dispatched_qty
+      `SELECT id, product_id, unit_id, dispatched_qty, source_location_id
        FROM transfer_items WHERE transfer_id = $1 ORDER BY product_id, id FOR UPDATE`,
       [transferId]
     );
@@ -315,7 +374,7 @@ router.post('/:id/dispatch', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL
           throw Object.assign(new Error('Serialized transfer items must represent exactly one unit'), { statusCode: 409 });
         }
         const unitResult = await client.query(
-          `SELECT id, status, site_id, needs_correction
+          `SELECT id, status, site_id, location_id, needs_correction
            FROM inventory_units
            WHERE id = $1 AND company_id = $2 AND product_id = $3
            FOR UPDATE`,
@@ -325,12 +384,12 @@ router.post('/:id/dispatch', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL
           throw Object.assign(new Error('Serialized unit not found'), { statusCode: 404 });
         }
         const unit = unitResult.rows[0];
-        if (unit.site_id !== transfer.from_site_id || !['SEALED', 'OPEN_BOX', 'DEMO'].includes(unit.status) || unit.needs_correction) {
+        if (unit.site_id !== transfer.from_site_id || !['AVAILABLE', 'SEALED'].includes(unit.status) || unit.needs_correction) {
           throw Object.assign(new Error(`Unit is not transferable from origin site (status=${unit.status})`), { statusCode: 409 });
         }
 
         await client.query(
-          `UPDATE inventory_units SET status = 'IN_TRANSIT', site_id = NULL, updated_at = NOW() WHERE id = $1`,
+          `UPDATE inventory_units SET status = 'IN_TRANSIT', site_id = NULL, location_id = NULL, updated_at = NOW() WHERE id = $1`,
           [unit.id]
         );
         await client.query(
@@ -341,9 +400,10 @@ router.post('/:id/dispatch', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL
         await appendMovement(client, {
           companyId,
           siteId: transfer.from_site_id,
+          locationId: unit.location_id,
           productId: item.product_id,
           movementType: 'TRANSFER_OUT',
-          stockStatus: unit.status === 'DEMO' || unit.status === 'OPEN_BOX' ? unit.status : 'SEALED',
+          stockStatus: 'SEALED',
           deltaQty: -1,
           unitId: unit.id,
           actorUserId: userId,
@@ -362,32 +422,32 @@ router.post('/:id/dispatch', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL
           referenceType: 'TRANSFER',
           referenceId: transfer.transfer_no,
         });
+        await appendTransferLedger(client, {
+          companyId, productId: item.product_id, siteId: transfer.from_site_id,
+          delta: -1, transferNo: transfer.transfer_no, userId, unitId: unit.id,
+        });
       } else {
         if (product.is_serialized) {
           throw Object.assign(new Error('Serialized products require a unit ID'), { statusCode: 409 });
         }
-        const balanceResult = await client.query(
-          `SELECT COALESCE(running_balance, 0)::int AS balance
-           FROM stock_ledger
-           WHERE company_id = $1 AND product_id = $2 AND site_id = $3
-           ORDER BY created_at DESC, id DESC
-           LIMIT 1 FOR UPDATE`,
-          [companyId, item.product_id, transfer.from_site_id]
-        );
-        const currentBalance = balanceResult.rows[0]?.balance ?? 0;
-        if (currentBalance < item.dispatched_qty) {
-          throw Object.assign(new Error('Insufficient stock at origin site'), { statusCode: 409 });
+        if (item.source_location_id) {
+          const location = await client.query(
+            `SELECT id FROM locations
+             WHERE id = $1 AND company_id = $2 AND site_id = $3 AND is_active = TRUE`,
+            [item.source_location_id, companyId, transfer.from_site_id],
+          );
+          if (!location.rowCount) {
+            throw Object.assign(new Error('Source location is not active or does not belong to the origin site'), { statusCode: 409 });
+          }
         }
-        await client.query(
-          `INSERT INTO stock_ledger (
-             company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
-             reason_code, reference_no, actor_user_id
-           ) VALUES ($1, $2, $3, 'TRANSFER_OUT', $4, $5, 'TRANSFER_DISPATCH', $6, $7)`,
-          [companyId, item.product_id, transfer.from_site_id, -item.dispatched_qty, currentBalance - item.dispatched_qty, transfer.transfer_no, userId]
-        );
+        await appendTransferLedger(client, {
+          companyId, productId: item.product_id, siteId: transfer.from_site_id,
+          delta: -item.dispatched_qty, transferNo: transfer.transfer_no, userId,
+        });
         await appendMovement(client, {
           companyId,
           siteId: transfer.from_site_id,
+          locationId: item.source_location_id,
           productId: item.product_id,
           movementType: 'TRANSFER_OUT',
           stockStatus: 'SEALED',
@@ -540,6 +600,17 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
       }
     }
 
+    let destinationLocationId: string | null = null;
+    if (items.some((item) => item.receivedQty > 0)) {
+      const destination = await client.query<{ id: string }>(
+        `SELECT id FROM locations WHERE company_id = $1 AND site_id = $2
+         AND is_active = TRUE AND is_default = TRUE ORDER BY id LIMIT 1`,
+        [companyId, transfer.to_site_id],
+      );
+      if (!destination.rows[0]) throw Object.assign(new Error('Destination has no active default location'), { statusCode: 409 });
+      destinationLocationId = destination.rows[0].id;
+    }
+
     for (const incoming of items) {
       const line = itemMap.get(incoming.transferItemId);
       if (!line) {
@@ -565,9 +636,15 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
       });
 
       if (line.unit_id && incoming.receivedQty === 1) {
+        const unit = await client.query(
+          `SELECT id FROM inventory_units WHERE id = $1 AND company_id = $2
+             AND product_id = $3 AND status = 'IN_TRANSIT' FOR UPDATE`,
+          [line.unit_id, companyId, line.product_id],
+        );
+        if (!unit.rowCount) throw Object.assign(new Error('Unit is no longer in transit'), { statusCode: 409 });
         await client.query(
-          `UPDATE inventory_units SET status = 'SEALED', site_id = $1, updated_at = NOW() WHERE id = $2`,
-          [transfer.to_site_id, line.unit_id]
+          `UPDATE inventory_units SET status = 'SEALED', site_id = $1, location_id = $2, updated_at = NOW() WHERE id = $3`,
+          [transfer.to_site_id, destinationLocationId, line.unit_id]
         );
         await client.query(
           `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, to_site_id, reason, actor_user_id)
@@ -577,6 +654,7 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
         await appendMovement(client, {
           companyId,
           siteId: transfer.to_site_id,
+          locationId: destinationLocationId,
           productId: line.product_id,
           movementType: 'TRANSFER_IN',
           stockStatus: 'SEALED',
@@ -586,24 +664,31 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
           referenceType: 'TRANSFER',
           referenceId: transfer.transfer_no,
         });
-      } else if (!line.unit_id && incoming.receivedQty > 0) {
-        const balRes = await client.query(
-          `SELECT COALESCE(running_balance, 0)::int AS bal
-           FROM stock_ledger WHERE company_id = $1 AND product_id = $2 AND site_id = $3
-           ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
-          [companyId, line.product_id, transfer.to_site_id]
+        await appendTransferLedger(client, {
+          companyId, productId: line.product_id, siteId: transfer.to_site_id,
+          delta: 1, transferNo: transfer.transfer_no, userId, unitId: line.unit_id,
+        });
+      } else if (line.unit_id) {
+        const updated = await client.query(
+          `UPDATE inventory_units SET status = 'MISSING', location_id = NULL, updated_at = NOW()
+           WHERE id = $1 AND company_id = $2 AND product_id = $3 AND status = 'IN_TRANSIT'`,
+          [line.unit_id, companyId, line.product_id],
         );
-        const newBal = (balRes.rows[0]?.bal ?? 0) + incoming.receivedQty;
+        if (!updated.rowCount) throw Object.assign(new Error('Unit is no longer in transit'), { statusCode: 409 });
         await client.query(
-          `INSERT INTO stock_ledger (
-             company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
-             reason_code, reference_no, actor_user_id
-           ) VALUES ($1, $2, $3, 'TRANSFER_IN', $4, $5, 'TRANSFER_RECEIVE', $6, $7)`,
-          [companyId, line.product_id, transfer.to_site_id, incoming.receivedQty, newBal, transfer.transfer_no, userId]
+          `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, reason, actor_user_id)
+           VALUES ($1, $2, 'IN_TRANSIT', 'MISSING', $3, $4)`,
+          [companyId, line.unit_id, `Missing on transfer ${transfer.transfer_no}`, userId],
         );
+      } else if (incoming.receivedQty > 0) {
+        await appendTransferLedger(client, {
+          companyId, productId: line.product_id, siteId: transfer.to_site_id,
+          delta: incoming.receivedQty, transferNo: transfer.transfer_no, userId,
+        });
         await appendMovement(client, {
           companyId,
           siteId: transfer.to_site_id,
+          locationId: destinationLocationId,
           productId: line.product_id,
           movementType: 'TRANSFER_IN',
           stockStatus: 'SEALED',

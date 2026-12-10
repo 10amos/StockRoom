@@ -112,7 +112,7 @@ router.post(
     }
 
     try {
-      if (parsed.data.movementType === 'RECEIPT') {
+      {
         const product = await pgPool.query<{ isSerialized: boolean }>(
           `SELECT p.is_serialized AS "isSerialized"
            FROM products p
@@ -128,9 +128,13 @@ router.post(
            LIMIT 1`,
           [companyId, parsed.data.productId ?? null, parsed.data.itemVariantId ?? null],
         );
-        if (product.rows[0]?.isSerialized) {
+        if (!product.rows[0]) {
+          res.status(404).json({ error: 'Product not found' });
+          return;
+        }
+        if (product.rows[0].isSerialized || parsed.data.unitId) {
           res.status(400).json({
-            error: 'Serialized product receipts must use the purchase-order workflow with unit identifiers',
+            error: 'Serialized stock movements must use the unit lifecycle, transfer, receipt, or count workflow',
           });
           return;
         }
@@ -210,6 +214,11 @@ router.get('/stock-on-hand', requireAuth, async (req, res) => {
 
   if (siteId && !hasCompanyWideSiteAccess(role) && !assertSiteAccess(req.auth!, siteId)) {
     res.status(403).json({ error: 'Not authorized for this site' });
+    return;
+  }
+
+  if (includeReconciliation === 'true' && !siteId && !hasCompanyWideSiteAccess(role)) {
+    res.status(403).json({ error: 'Select an authorized site for reconciliation' });
     return;
   }
 

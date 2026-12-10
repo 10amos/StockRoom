@@ -19,11 +19,12 @@ model Companies {
   itemVariants         ItemVariants[]
   locations            Locations[]
   products             Products[]
-  purchaseOrders       PurchaseOrders[]
+  purchaseOrders       PurchaseOrder[]
+  purchaseReceipts     PurchaseReceipt[]
   sites                Sites[]
   staffRoleAssignments StaffRoleAssignments[]
   staffRoles           StaffRoles[]
-  stockCounts          StockCounts[]
+  stockCounts          StockCount[]
   stockLedgers         StockLedger[]
   transfers            Transfers[]
   unitHistories        UnitHistory[]
@@ -47,10 +48,10 @@ model Products {
   createdAt      DateTime(precision: 6)                 @default(now()) @map("created_at")
   updatedAt      DateTime(precision: 6)                 @default(now()) @map("updated_at")
   itemCode       String(storage: varchar, length: 80)   @map("item_code")
-  countLines     CountLines[]
+  countItems     StockCountItem[]
   inventoryUnits InventoryUnits[]
   itemVariants   ItemVariants[]
-  poLines        PoLines[]
+  poLines        PurchaseOrderLine[]
   stockLedgers   StockLedger[]
   transferItems  TransferItems[]
   company        Companies                              @relation(fields: [companyId], references: [id], map: "products_company_id_fkey", index: "products_company_id_sku_key")
@@ -59,6 +60,7 @@ model Products {
   @@unique([companyId, itemCode], map: "uq_products_company_item_code")
   @@index([companyId, brand, modelName], map: "idx_products_company_search")
   @@check(expression: sql`((mrp IS NULL) OR (mrp >= (0)::numeric))`, map: "products_mrp_check")
+  @@check(expression: sql`((upper(TRIM(BOTH FROM category)) <> ALL (ARRAY['PHONE', 'PHONES', 'SMARTPHONE', 'SMARTPHONES', 'MOBILE', 'LAPTOP', 'LAPTOPS', 'TV', 'TVS', 'TELEVISION', 'TELEVISIONS'])) OR is_serialized)`, map: "products_serialized_device_check")
   @@map("products")
 }
 
@@ -73,9 +75,9 @@ model Sites {
   city                     String(storage: varchar, length: 120)?
   inventoryUnits           InventoryUnits[]
   locations                Locations[]
-  purchaseOrders           PurchaseOrders[]
+  purchaseOrders           PurchaseOrder[]
   staffRoleAssignments     StaffRoleAssignments[]
-  stockCounts              StockCounts[]
+  stockCounts              StockCount[]
   stockLedgers             StockLedger[]
   userSites                UserSites[]
   company                  Companies                              @relation(fields: [companyId], references: [id], map: "sites_company_id_fkey", index: "sites_company_id_code_key")
@@ -100,13 +102,16 @@ model Users {
   createdAt                                DateTime(precision: 6)                @default(now()) @map("created_at")
   updatedAt                                DateTime(precision: 6)                @default(now()) @map("updated_at")
   importBatches                            ImportBatches[]
+  purchaseReceipts                         PurchaseReceipt[]                     @relation(name: "purchase_receipts_received_by_fkey")
   stockLedgers                             StockLedger[]
   unitHistories                            UnitHistory[]
   userSites                                UserSites[]
   staffRoleAssignments                     StaffRoleAssignments[]                @relation(name: "staff_role_assignments_assigned_by_fkey")
   staffRoleAssignmentsStaffRoleAssignments StaffRoleAssignments[]                @relation(name: "staff_role_assignments_user_id_fkey")
-  stockCounts                              StockCounts[]                         @relation(name: "stock_counts_approved_by_fkey")
-  stockCountsStockCounts                   StockCounts[]                         @relation(name: "stock_counts_created_by_fkey")
+  stockCounts                              StockCount[]                          @relation(name: "stock_counts_approved_by_fkey")
+  stockCountsStockCounts                   StockCount[]                          @relation(name: "stock_counts_created_by_fkey")
+  stockCountsSubmitted                     StockCount[]                          @relation(name: "stock_counts_submitted_by_fkey")
+  stockCountsRejected                      StockCount[]                          @relation(name: "stock_counts_rejected_by_fkey")
   transfers                                Transfers[]                           @relation(name: "transfers_dispatched_by_fkey")
   transfersTransfers                       Transfers[]                           @relation(name: "transfers_received_by_fkey")
   company                                  Companies                             @relation(fields: [companyId], references: [id], map: "users_company_id_fkey", index: "users_company_id_email_key")
@@ -116,39 +121,53 @@ model Users {
   @@map("users")
 }
 
-model StockCounts {
+model StockCount {
   id                 Uuid                                  @id(map: "stock_counts_pkey") @default(sql`gen_random_uuid()`)
   companyId          Uuid                                  @map("company_id")
   siteId             Uuid                                  @map("site_id")
+  locationId         Uuid?                                 @map("location_id")
   scopeLabel         String(storage: varchar, length: 160) @map("scope_label")
-  status             String(storage: varchar, length: 20)  @default("OPEN")
+  status             String(storage: varchar, length: 24)  @default("DRAFT")
   requiresEscalation Boolean                               @default(false) @map("requires_escalation")
   createdBy          Uuid?                                 @map("created_by")
+  submittedBy        Uuid?                                 @map("submitted_by")
   approvedBy         Uuid?                                 @map("approved_by")
+  rejectedBy         Uuid?                                 @map("rejected_by")
   createdAt          DateTime(precision: 6)                @default(now()) @map("created_at")
+  submittedAt        DateTime(precision: 6)?               @map("submitted_at")
   approvedAt         DateTime(precision: 6)?               @map("approved_at")
-  countLines         CountLines[]
-  users              Users?                                @relation(name: "stock_counts_approved_by_fkey", fields: [approvedBy], references: [id], map: "stock_counts_approved_by_fkey", index: false)
+  rejectedAt         DateTime(precision: 6)?               @map("rejected_at")
+  rejectionReason    String?                               @map("rejection_reason")
+  items              StockCountItem[]
+  approvedByUser     Users?                                @relation(name: "stock_counts_approved_by_fkey", fields: [approvedBy], references: [id], map: "stock_counts_approved_by_fkey", index: false)
   company            Companies                             @relation(fields: [companyId], references: [id], map: "stock_counts_company_id_fkey", index: false)
-  usersUsers         Users?                                @relation(name: "stock_counts_created_by_fkey", fields: [createdBy], references: [id], map: "stock_counts_created_by_fkey", index: false)
+  createdByUser      Users?                                @relation(name: "stock_counts_created_by_fkey", fields: [createdBy], references: [id], map: "stock_counts_created_by_fkey", index: false)
+  submittedByUser    Users?                                @relation(name: "stock_counts_submitted_by_fkey", fields: [submittedBy], references: [id], map: "stock_counts_submitted_by_fkey", index: false)
+  rejectedByUser     Users?                                @relation(name: "stock_counts_rejected_by_fkey", fields: [rejectedBy], references: [id], map: "stock_counts_rejected_by_fkey", index: false)
+  location           Locations?                             @relation(fields: [locationId], references: [id], map: "stock_counts_location_id_fkey", index: false)
   site               Sites                                 @relation(fields: [siteId], references: [id], map: "stock_counts_site_id_fkey", index: false)
 
-  @@check(expression: sql`((status)::text = ANY ((ARRAY['OPEN'::character varying, 'SUBMITTED'::character varying, 'APPROVED'::character varying])::text[]))`, map: "stock_counts_status_check")
+  @@index([companyId, status, createdAt], map: "idx_stock_counts_company_status_created")
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['DRAFT'::character varying, 'PENDING_APPROVAL'::character varying, 'APPROVED'::character varying, 'REJECTED'::character varying])::text[]))`, map: "stock_counts_status_check")
   @@map("stock_counts")
 }
 
-model CountLines {
-  id                Uuid                                  @id(map: "count_lines_pkey") @default(sql`gen_random_uuid()`)
-  countId           Uuid                                  @map("count_id")
-  productId         Uuid                                  @map("product_id")
-  scannedIdentifier String(storage: varchar, length: 80)? @map("scanned_identifier")
-  systemQty         Int                                   @default(0) @map("system_qty")
-  countedQty        Int                                   @map("counted_qty")
-  adjustmentReason  String(storage: varchar, length: 40)? @map("adjustment_reason")
-  reasonNote        String?                               @map("reason_note")
-  count             StockCounts                           @relation(fields: [countId], references: [id], map: "count_lines_count_id_fkey", index: false)
-  product           Products                              @relation(fields: [productId], references: [id], map: "count_lines_product_id_fkey", index: false)
+model StockCountItem {
+  id                 Uuid                                  @id(map: "count_lines_pkey") @default(sql`gen_random_uuid()`)
+  countId            Uuid                                  @map("count_id")
+  productId          Uuid                                  @map("product_id")
+  scannedIdentifier  String(storage: varchar, length: 80)? @map("scanned_identifier")
+  expectedQuantity   Int                                   @default(0) @map("system_qty")
+  countedQuantity    Int                                   @map("counted_qty")
+  expectedUnits      Json(storage: jsonb)                  @default(json`[]`) @map("expected_units")
+  countedIdentifiers Json(storage: jsonb)                  @default(json`[]`) @map("counted_identifiers")
+  variance           Int                                   @default(0)
+  adjustmentReason   String(storage: varchar, length: 40)? @map("adjustment_reason")
+  reasonNote         String?                               @map("reason_note")
+  count              StockCount                            @relation(fields: [countId], references: [id], map: "count_lines_count_id_fkey", index: "idx_count_lines_count_product")
+  product            Products                              @relation(fields: [productId], references: [id], map: "count_lines_product_id_fkey", index: false)
 
+  @@index([countId, productId], map: "idx_count_lines_count_product")
   @@check(expression: sql`((adjustment_reason IS NULL) OR ((adjustment_reason)::text = ANY ((ARRAY['DAMAGED'::character varying, 'THEFT_SUSPECTED'::character varying, 'MISCOUNT'::character varying, 'FOUND'::character varying, 'WRONG_UNIT_RECEIVED'::character varying, 'OTHER'::character varying])::text[])))`, map: "count_lines_adjustment_reason_check")
   @@check(expression: sql`(counted_qty >= 0)`, map: "count_lines_counted_qty_check")
   @@map("count_lines")
@@ -207,7 +226,10 @@ model Locations {
   createdAt      DateTime(precision: 6)                @default(now()) @map("created_at")
   updatedAt      DateTime(precision: 6)                @default(now()) @map("updated_at")
   inventoryUnits InventoryUnits[]
+  purchaseReceipts PurchaseReceipt[]
+  stockCounts    StockCount[]
   stockLedgers   StockLedger[]
+  transferItems  TransferItems[]
   company        Companies                             @relation(fields: [companyId], references: [id], onDelete: Cascade, map: "locations_company_id_fkey", index: "uq_locations_company_site_code")
   site           Sites                                 @relation(fields: [siteId], references: [id], onDelete: Cascade, map: "locations_site_id_fkey", index: false)
 
@@ -233,6 +255,8 @@ model InventoryUnits {
   createdAt            DateTime(precision: 6)                @default(now()) @map("created_at")
   updatedAt            DateTime(precision: 6)                @default(now()) @map("updated_at")
   locationId           Uuid?                                 @map("location_id")
+  purchaseReceiptLineId Uuid?                                @map("purchase_receipt_line_id")
+  purchaseReceiptLine   PurchaseReceiptLine?                  @relation(fields: [purchaseReceiptLineId], references: [id], onDelete: SetNull, map: "inventory_units_purchase_receipt_line_id_fkey", index: false)
   stockLedgers         StockLedger[]
   transferItems        TransferItems[]
   unitHistories        UnitHistory[]
@@ -242,6 +266,7 @@ model InventoryUnits {
   site                 Sites?                                @relation(fields: [siteId], references: [id], map: "inventory_units_site_id_fkey", index: false)
 
   @@index([companyId, siteId, locationId], map: "idx_units_company_site_location", where: sql`(location_id IS NOT NULL)`)
+  @@index([purchaseReceiptLineId], map: "idx_inventory_units_purchase_receipt_line", where: sql`(purchase_receipt_line_id IS NOT NULL)`)
   @@index([companyId, siteId, status], map: "idx_units_company_site_status")
   @@index(expression: sql`company_id, "right"(imei_primary::text, 5)`, map: "idx_units_last5_imei1", where: sql`(imei_primary IS NOT NULL)`)
   @@index(expression: sql`company_id, "right"(imei_secondary::text, 5)`, map: "idx_units_last5_imei2", where: sql`(imei_secondary IS NOT NULL)`)
@@ -251,7 +276,7 @@ model InventoryUnits {
   @@index([companyId, serialNumber], map: "uq_units_company_serial", where: sql`(serial_number IS NOT NULL)`, unique: true)
   @@check(expression: sql`((imei_primary IS NOT NULL) OR (imei_secondary IS NOT NULL) OR (serial_number IS NOT NULL))`, map: "inventory_units_check")
   @@check(expression: sql`((((status)::text = 'IN_TRANSIT'::text) AND (site_id IS NULL)) OR ((status)::text <> 'IN_TRANSIT'::text))`, map: "inventory_units_check1")
-  @@check(expression: sql`((status)::text = ANY ((ARRAY['SEALED'::character varying, 'OPEN_BOX'::character varying, 'DEMO'::character varying, 'IN_TRANSIT'::character varying, 'FAULTY'::character varying, 'AT_SERVICE_CENTRE'::character varying, 'RETURNED_TO_BRAND'::character varying, 'SOLD'::character varying])::text[]))`, map: "inventory_units_status_check")
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['AVAILABLE'::character varying, 'SEALED'::character varying, 'OPEN_BOX'::character varying, 'DEMO'::character varying, 'IN_TRANSIT'::character varying, 'FAULTY'::character varying, 'AT_SERVICE_CENTRE'::character varying, 'RETURNED_TO_BRAND'::character varying, 'SOLD'::character varying, 'MISSING'::character varying])::text[]))`, map: "inventory_units_status_check")
   @@map("inventory_units")
 }
 
@@ -280,7 +305,7 @@ model ItemVariants {
   @@map("item_variants")
 }
 
-model PurchaseOrders {
+model PurchaseOrder {
   id           Uuid                                  @id(map: "purchase_orders_pkey") @default(sql`gen_random_uuid()`)
   companyId    Uuid                                  @map("company_id")
   siteId       Uuid                                  @map("site_id")
@@ -288,28 +313,63 @@ model PurchaseOrders {
   supplierName String(storage: varchar, length: 160) @map("supplier_name")
   status       String(storage: varchar, length: 24)  @default("OPEN")
   createdAt    DateTime(precision: 6)                @default(now()) @map("created_at")
-  poLines      PoLines[]
+  poLines      PurchaseOrderLine[]
+  purchaseReceipts PurchaseReceipt[]
   company      Companies                             @relation(fields: [companyId], references: [id], map: "purchase_orders_company_id_fkey", index: "purchase_orders_company_id_po_number_key")
   site         Sites                                 @relation(fields: [siteId], references: [id], map: "purchase_orders_site_id_fkey", index: false)
 
   @@unique([companyId, poNumber], map: "purchase_orders_company_id_po_number_key")
-  @@check(expression: sql`((status)::text = ANY ((ARRAY['OPEN'::character varying, 'PARTIAL'::character varying, 'CLOSED'::character varying])::text[]))`, map: "purchase_orders_status_check")
+  @@check(expression: sql`((status)::text = ANY ((ARRAY['OPEN'::character varying, 'PARTIAL'::character varying, 'CLOSED'::character varying, 'PARTIALLY_RECEIVED'::character varying, 'RECEIVED'::character varying])::text[]))`, map: "purchase_orders_status_check")
   @@map("purchase_orders")
 }
 
-model PoLines {
-  id          Uuid           @id(map: "po_lines_pkey") @default(sql`gen_random_uuid()`)
-  poId        Uuid           @map("po_id")
-  productId   Uuid           @map("product_id")
-  orderedQty  Int            @map("ordered_qty")
-  receivedQty Int            @default(0) @map("received_qty")
-  po          PurchaseOrders @relation(fields: [poId], references: [id], map: "po_lines_po_id_fkey", index: "po_lines_po_id_product_id_key")
-  product     Products       @relation(fields: [productId], references: [id], map: "po_lines_product_id_fkey", index: false)
+model PurchaseOrderLine {
+  id               Uuid             @id(map: "po_lines_pkey") @default(sql`gen_random_uuid()`)
+  poId             Uuid             @map("po_id")
+  productId        Uuid             @map("product_id")
+  orderedQuantity  Int              @map("ordered_qty")
+  receivedQuantity Int              @default(0) @map("received_qty")
+  receiptLines     PurchaseReceiptLine[]
+  po               PurchaseOrder   @relation(fields: [poId], references: [id], map: "po_lines_po_id_fkey", index: "po_lines_po_id_product_id_key")
+  product          Products         @relation(fields: [productId], references: [id], map: "po_lines_product_id_fkey", index: false)
 
   @@unique([poId, productId], map: "po_lines_po_id_product_id_key")
   @@check(expression: sql`((received_qty >= 0) AND (received_qty <= ordered_qty))`, map: "po_lines_check")
   @@check(expression: sql`(ordered_qty > 0)`, map: "po_lines_ordered_qty_check")
   @@map("po_lines")
+}
+
+model PurchaseReceipt {
+  id                 Uuid                    @id(map: "purchase_receipts_pkey") @default(sql`gen_random_uuid()`)
+  companyId          Uuid                    @map("company_id")
+  poId               Uuid                    @map("po_id")
+  receivedBy         Uuid                    @map("received_by")
+  locationId         Uuid                    @map("location_id")
+  notes              String?
+  receivedAt         DateTime(precision: 6)  @default(now()) @map("received_at")
+  createdAt          DateTime(precision: 6)  @default(now()) @map("created_at")
+  receiptLines        PurchaseReceiptLine[]
+  company            Companies               @relation(fields: [companyId], references: [id], map: "purchase_receipts_company_id_fkey", index: "idx_purchase_receipts_company_po_received")
+  purchaseOrder      PurchaseOrder           @relation(fields: [poId], references: [id], map: "purchase_receipts_po_id_fkey", index: false)
+  receivedByUser     Users                   @relation(name: "purchase_receipts_received_by_fkey", fields: [receivedBy], references: [id], map: "purchase_receipts_received_by_fkey", index: false)
+  location           Locations               @relation(fields: [locationId], references: [id], map: "purchase_receipts_location_id_fkey", index: false)
+
+  @@index([companyId, poId, receivedAt], map: "idx_purchase_receipts_company_po_received")
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptLine {
+  id              Uuid              @id(map: "purchase_receipt_lines_pkey") @default(sql`gen_random_uuid()`)
+  receiptId       Uuid              @map("receipt_id")
+  poLineId        Uuid              @map("po_line_id")
+  receivedQuantity Int              @map("received_qty")
+  receipt         PurchaseReceipt   @relation(fields: [receiptId], references: [id], map: "purchase_receipt_lines_receipt_id_fkey", index: "purchase_receipt_lines_receipt_id_po_line_id_key")
+  poLine          PurchaseOrderLine @relation(fields: [poLineId], references: [id], map: "purchase_receipt_lines_po_line_id_fkey", index: false)
+  inventoryUnits InventoryUnits[]
+
+  @@unique([receiptId, poLineId], map: "purchase_receipt_lines_receipt_id_po_line_id_key")
+  @@check(expression: sql`(received_qty > 0)`, map: "purchase_receipt_lines_received_qty_check")
+  @@map("purchase_receipt_lines")
 }
 
 model StaffRoles {
@@ -410,12 +470,14 @@ model TransferItems {
   transferId      Uuid            @map("transfer_id")
   productId       Uuid            @map("product_id")
   unitId          Uuid?           @map("unit_id")
+  sourceLocationId Uuid?          @map("source_location_id")
   dispatchedQty   Int             @map("dispatched_qty")
   receivedQty     Int?            @map("received_qty")
   discrepancyNote String?         @map("discrepancy_note")
   product         Products        @relation(fields: [productId], references: [id], map: "transfer_items_product_id_fkey", index: false)
   transfer        Transfers       @relation(fields: [transferId], references: [id], map: "transfer_items_transfer_id_fkey", index: false)
   unit            InventoryUnits? @relation(fields: [unitId], references: [id], map: "transfer_items_unit_id_fkey", index: false)
+  sourceLocation  Locations?      @relation(fields: [sourceLocationId], references: [id], map: "transfer_items_source_location_id_fkey", index: false)
 
   @@check(expression: sql`(dispatched_qty > 0)`, map: "transfer_items_dispatched_qty_check")
   @@check(expression: sql`((received_qty IS NULL) OR (received_qty >= 0))`, map: "transfer_items_received_qty_check")

@@ -69,7 +69,7 @@ router.get('/', requireAuth, async (req, res) => {
     const siteStock = await pgPool.query(
       `SELECT s.id AS site_id, s.code AS site_code, s.name AS site_name, s.site_type,
               COUNT(u.id) FILTER (
-                WHERE u.status IN ('SEALED', 'OPEN_BOX') AND u.needs_correction = FALSE
+                WHERE u.status IN ('AVAILABLE', 'SEALED', 'OPEN_BOX') AND u.needs_correction = FALSE
               )::int AS sellable_qty,
               COUNT(u.id) FILTER (WHERE u.status = 'DEMO')::int AS demo_qty,
               COUNT(u.id) FILTER (WHERE u.status IN ('FAULTY', 'AT_SERVICE_CENTRE'))::int AS faulty_qty

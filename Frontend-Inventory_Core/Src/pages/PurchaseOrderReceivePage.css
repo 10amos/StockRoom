@@ -1,0 +1,58 @@
+.por-page {
+  color: #f8fafc;
+  display: grid;
+  gap: 20px;
+  max-width: 1500px;
+}
+
+.por-header {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.por-header h1 { margin: 12px 0 4px; font-size: 24px; }
+.por-header p, .por-muted { color: #94a3b8; }
+.por-header a { color: #93c5fd; }
+.por-badge { background: #1e3a8a; border-radius: 999px; color: #dbeafe; font-size: 12px; font-weight: 600; padding: 6px 12px; }
+.por-page form { display: grid; gap: 16px; }
+.por-summary {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  padding: 20px;
+}
+.por-summary div, .por-summary label, .por-entry label { display: grid; gap: 6px; }
+.por-summary span, .por-entry label span { color: #cbd5e1; font-size: 12px; }
+.por-page input, .por-page select, .por-page textarea {
+  background: #0f172a;
+  border: 1px solid #64748b;
+  border-radius: 5px;
+  color: #f8fafc;
+  font: inherit;
+  max-width: 100%;
+  padding: 8px;
+}
+.por-page textarea { min-width: 220px; resize: vertical; }
+.por-page input:disabled, .por-page select:disabled, .por-page textarea:disabled { opacity: .6; }
+.por-table-wrap { border: 1px solid #334155; border-radius: 8px; overflow-x: auto; }
+.por-page table { background: #111827; border-collapse: collapse; min-width: 780px; width: 100%; }
+.por-page th, .por-page td { border-bottom: 1px solid #334155; padding: 14px; text-align: left; vertical-align: top; }
+.por-page thead th { color: #cbd5e1; font-size: 12px; }
+.por-page tbody th span { display: block; font-size: 12px; font-weight: 400; margin-top: 6px; }
+.por-entry { display: grid; gap: 10px; min-width: 230px; }
+.por-entry input { width: 100px; }
+.por-entry small { color: #94a3b8; }
+.por-errors { color: #fca5a5; margin: 0; padding-left: 20px; }
+.por-alert { border: 1px solid; border-radius: 6px; padding: 12px 16px; }
+.por-alert p { margin: 8px 0; }
+.por-alert--error { background: #450a0a; border-color: #ef4444; color: #fecaca; }
+.por-alert--success { background: #052e25; border-color: #10b981; color: #a7f3d0; }
+.por-alert button { margin-left: 12px; }
+.por-submit { background: #2563eb; border: 0; border-radius: 6px; color: white; cursor: pointer; font: inherit; font-weight: 600; justify-self: start; padding: 10px 16px; }
+.por-submit:disabled { cursor: not-allowed; opacity: .5; }

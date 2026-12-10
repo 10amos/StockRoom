@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent } from 'react'
+import type { FormEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import CountApprovalQueue from '../components/CountApprovalQueue'
+import CountReviewPanel from '../components/CountReviewPanel'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
+import { isApproverRole, parseSerials } from './stockCount'
 import './CountsPage.css'
 
 const ADJUSTMENT_REASONS = [
@@ -21,6 +24,13 @@ interface SiteOption {
   code: string
   name: string
   siteType: 'CENTRAL' | 'STORE'
+}
+
+interface LocationOption {
+  id: string
+  code: string
+  name: string
+  isDefault: boolean
 }
 
 interface ProductOption {
@@ -45,6 +55,7 @@ interface CountSubmission {
   countId: string
   status: string
   requiresEscalation: boolean
+  varianceCount?: number
 }
 
 const EMPTY_LINE: CountLineDraft = {
@@ -55,36 +66,26 @@ const EMPTY_LINE: CountLineDraft = {
   reasonNote: '',
 }
 
-function getApprovalError(error: unknown, role: string | undefined): string {
+function getSubmitError(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 403) {
-      if (
-        role === 'STORE_MANAGER' &&
-        error.message.toLowerCase().includes('missing or cross-site')
-      ) {
-        return `Escalation restriction: Store Managers cannot approve counts flagged for missing or cross-site units. ${error.message}`
-      }
-      return `Approval not permitted: ${error.message}`
-    }
+    if (error.status === 403) return `Site permission denied: ${error.message}`
     if (error.status === 409) {
-      return `This count has already been approved: ${error.message}`
-    }
-    if (error.status === 404) {
-      return `Count not found: ${error.message}`
+      return `This count can no longer be submitted as it is: ${error.message}`
     }
   }
-  return error instanceof Error ? error.message : 'Unable to approve count.'
+  return error instanceof Error ? error.message : 'Unable to submit count.'
 }
 
 export default function CountsPage() {
   const { user } = useAuth()
   const { notify } = useRealtime()
-  const quantityInputRefs = useRef<Array<HTMLInputElement | null>>([])
   const toastTimerRef = useRef<number | null>(null)
 
   const [sites, setSites] = useState<SiteOption[]>([])
+  const [locations, setLocations] = useState<LocationOption[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
   const [selectedSiteId, setSelectedSiteId] = useState('')
+  const [selectedLocationId, setSelectedLocationId] = useState('')
   const [scopeLabel, setScopeLabel] = useState('MAIN-FLOOR')
   const [lines, setLines] = useState<CountLineDraft[]>([{ ...EMPTY_LINE }])
   const [isLoading, setIsLoading] = useState(true)
@@ -93,16 +94,11 @@ export default function CountsPage() {
   const [submission, setSubmission] = useState<CountSubmission | null>(null)
   const [submissionError, setSubmissionError] = useState('')
 
-  const [approvalCountId, setApprovalCountId] = useState('')
-  const [approvalError, setApprovalError] = useState('')
-  const [approvalNotice, setApprovalNotice] = useState('')
-  const [isApproving, setIsApproving] = useState(false)
+  const [activeCountId, setActiveCountId] = useState('')
+  const [refreshKey, setRefreshKey] = useState(0)
   const [toastMessage, setToastMessage] = useState('')
 
-  const canApprove =
-    user?.role === 'ADMINISTRATOR' ||
-    user?.role === 'CENTRAL_STORE' ||
-    user?.role === 'STORE_MANAGER'
+  const canApprove = isApproverRole(user?.role)
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message)
@@ -114,6 +110,30 @@ export default function CountsPage() {
       toastTimerRef.current = null
     }, 2600)
   }, [])
+
+  useEffect(() => {
+    let active = true
+    if (!selectedSiteId) return
+
+    apiRequest<{ items: LocationOption[] }>(
+      `/sites/${encodeURIComponent(selectedSiteId)}/locations`,
+    )
+      .then(({ items }) => {
+        if (!active) return
+        setLocations(items)
+        const defaultLocation = items.find((location) => location.isDefault) ?? items[0]
+        setSelectedLocationId(defaultLocation?.id ?? '')
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setLoadError(error instanceof Error ? error.message : 'Unable to load locations.')
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [selectedSiteId])
 
   useEffect(() => {
     return () => {
@@ -162,10 +182,13 @@ export default function CountsPage() {
         ? { ...current, status: payload.status }
         : current,
     )
+    setRefreshKey((key) => key + 1)
     notify(
       payload.status === 'APPROVED'
-        ? 'Escalated count approved'
-        : 'Count escalated',
+        ? 'Count approved'
+        : payload.status === 'REJECTED'
+          ? 'Count rejected'
+          : 'Count pending approval',
       payload.scopeLabel
         ? `${payload.scopeLabel} (${payload.status})`
         : payload.status,
@@ -223,129 +246,103 @@ export default function CountsPage() {
     )
   }
 
-  function handleScannerEnter(
-    event: KeyboardEvent<HTMLInputElement>,
-    index: number,
-  ) {
-    if (event.key !== 'Enter') return
-    event.preventDefault()
-    quantityInputRefs.current[index]?.focus()
-    quantityInputRefs.current[index]?.select()
-  }
-
   const linesAreValid =
     lines.length > 0 &&
     lines.every(
-      (line) =>
-        Boolean(line.productId) &&
-        Number.isInteger(Number(line.countedQty)) &&
-        Number(line.countedQty) >= 0 &&
-        (line.adjustmentReason !== 'OTHER' || Boolean(line.reasonNote.trim())),
+      (line) => {
+        const product = products.find((candidate) => candidate.id === line.productId)
+        const { serials, duplicates } = parseSerials(line.scannedIdentifier)
+        return (
+          Boolean(product) &&
+          Number.isInteger(Number(line.countedQty)) &&
+          Number(line.countedQty) >= 0 &&
+          duplicates.length === 0 &&
+          (product?.is_serialized
+            ? serials.length === Number(line.countedQty)
+            : serials.length === 0) &&
+          (line.adjustmentReason !== 'OTHER' || Boolean(line.reasonNote.trim()))
+        )
+      },
     )
 
   async function handleSubmitCount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmissionError('')
-    setSubmission(null)
-    if (!selectedSiteId || !scopeLabel.trim() || !linesAreValid) {
+    const savedDraftId = submission?.status === 'DRAFT' ? submission.countId : null
+    if (
+      !savedDraftId &&
+      (!selectedSiteId || !selectedLocationId || !scopeLabel.trim() || !linesAreValid)
+    ) {
       setSubmissionError(
-        'Select a site, enter a location/scope, and complete all count lines.',
+        'Select a site and location, enter a count label, and complete all count lines.',
       )
       return
     }
 
     setIsSubmitting(true)
     try {
-      const result = await apiRequest<CountSubmission>('/counts', {
-        method: 'POST',
-        body: JSON.stringify({
-          siteId: selectedSiteId,
-          scopeLabel: scopeLabel.trim(),
-          lines: lines.map((line) => ({
-            productId: line.productId,
-            ...(line.scannedIdentifier.trim()
-              ? { scannedIdentifier: line.scannedIdentifier.trim() }
-              : {}),
-            countedQty: Number(line.countedQty),
-            ...(line.adjustmentReason
-              ? { adjustmentReason: line.adjustmentReason }
-              : {}),
-            ...(line.adjustmentReason === 'OTHER'
-              ? { reasonNote: line.reasonNote.trim() }
-              : {}),
-          })),
-        }),
-      })
-      setSubmission(result)
-      setApprovalCountId(result.countId)
-      setLines([{ ...EMPTY_LINE }])
-      showToast(`Count ${result.countId} submitted (${result.status})`)
-    } catch (error) {
-      setSubmissionError(
-        error instanceof ApiError && error.status === 403
-          ? `Site permission denied: ${error.message}`
-          : error instanceof Error
-            ? error.message
-            : 'Unable to submit count.',
+      let countId = savedDraftId
+      if (!countId) {
+        const draft = await apiRequest<CountSubmission>('/counts', {
+          method: 'POST',
+          body: JSON.stringify({
+            siteId: selectedSiteId,
+            locationId: selectedLocationId,
+            scopeLabel: scopeLabel.trim(),
+            lines: lines.map((line) => ({
+              productId: line.productId,
+              countedIdentifiers: parseSerials(line.scannedIdentifier).serials,
+              countedQty: Number(line.countedQty),
+              ...(line.adjustmentReason
+                ? { adjustmentReason: line.adjustmentReason }
+                : {}),
+              ...(line.adjustmentReason === 'OTHER'
+                ? { reasonNote: line.reasonNote.trim() }
+                : {}),
+            })),
+          }),
+        })
+        countId = draft.countId
+        setSubmission({ ...draft, status: 'DRAFT' })
+        setLines([{ ...EMPTY_LINE }])
+      }
+
+      const result = await apiRequest<CountSubmission>(
+        `/counts/${encodeURIComponent(countId)}/submit`,
+        { method: 'POST' },
       )
+      setSubmission(result)
+      setActiveCountId(result.countId)
+      setRefreshKey((key) => key + 1)
+      showToast(`Count submitted (${result.status})`)
+    } catch (error) {
+      setSubmissionError(getSubmitError(error))
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  async function approveById(countIdToApprove: string) {
-    const trimmed = countIdToApprove.trim()
-    if (!trimmed) {
-      setApprovalError('Enter a Count ID to approve.')
-      return
-    }
-
-    setApprovalError('')
-    setApprovalNotice('')
-    setIsApproving(true)
-    try {
-      const result = await apiRequest<{
-        countId: string
-        status: string
-      }>(`/counts/${encodeURIComponent(trimmed)}/approve`, {
-        method: 'POST',
-      })
-      setApprovalNotice(
-        `Count ${result.countId} approved & ledger adjustments posted.`,
-      )
-      setSubmission((current) =>
-        current && current.countId === result.countId
-          ? { ...current, status: result.status }
-          : current,
-      )
-      showToast(`Count ${result.countId} approved & ledger adjustments posted`)
-    } catch (error) {
-      setApprovalError(getApprovalError(error, user?.role))
-    } finally {
-      setIsApproving(false)
-    }
-  }
-
-  function handleApproveFormSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    void approveById(approvalCountId)
-  }
-
-  const targetApproveId = approvalCountId.trim() || submission?.countId || ''
-  const isApproved = submission?.status === 'APPROVED'
+  const hasSavedDraft = submission?.status === 'DRAFT'
 
   let statusBadgeTone: 'info' | 'warning' | 'success' = 'info'
   let statusBadgeText = 'Draft — Blind Count'
   if (submission) {
     if (submission.status === 'APPROVED') {
       statusBadgeTone = 'success'
-      statusBadgeText = 'Approved — Ledger Posted'
+      statusBadgeText =
+        submission.varianceCount === 0
+          ? 'Complete — No Variance'
+          : 'Approved — Ledger Adjustments Posted'
+    } else if (submission.status === 'DRAFT') {
+      statusBadgeText = 'Draft — Ready to Submit'
+    } else if (submission.status === 'REJECTED') {
+      statusBadgeText = 'Rejected — No Ledger Changes'
     } else if (submission.requiresEscalation) {
       statusBadgeTone = 'warning'
-      statusBadgeText = 'Escalated — Pending Admin Approval'
+      statusBadgeText = 'Escalated — Pending Central Approval'
     } else {
       statusBadgeTone = 'warning'
-      statusBadgeText = 'Submitted — Pending Approval'
+      statusBadgeText = 'Pending Approval'
     }
   }
 
@@ -358,8 +355,12 @@ export default function CountsPage() {
             <span className="sc-eyebrow">Site</span>
             <select
               className="sc-select"
-              disabled={isLoading}
-              onChange={(e) => setSelectedSiteId(e.target.value)}
+              disabled={isLoading || hasSavedDraft}
+              onChange={(e) => {
+                setLocations([])
+                setSelectedLocationId('')
+                setSelectedSiteId(e.target.value)
+              }}
               value={selectedSiteId}
             >
               <option value="">Select site…</option>
@@ -374,9 +375,29 @@ export default function CountsPage() {
           <div aria-hidden="true" className="sc-divider" />
 
           <label className="sc-session-field">
-            <span className="sc-eyebrow">Location / Scope</span>
+            <span className="sc-eyebrow">Inventory Location</span>
+            <select
+              className="sc-select"
+              disabled={isLoading || hasSavedDraft || locations.length === 0}
+              onChange={(e) => setSelectedLocationId(e.target.value)}
+              value={selectedLocationId}
+            >
+              <option value="">Select location…</option>
+              {locations.map((location) => (
+                <option key={location.id} value={location.id}>
+                  {location.name} [{location.code}]
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div aria-hidden="true" className="sc-divider" />
+
+          <label className="sc-session-field">
+            <span className="sc-eyebrow">Count Label</span>
             <input
               className="sc-input sc-input--mono"
+              disabled={hasSavedDraft}
               onChange={(e) => setScopeLabel(e.target.value)}
               placeholder="MAIN-FLOOR"
               required
@@ -398,35 +419,6 @@ export default function CountsPage() {
             </span>
           </div>
         </div>
-
-        {canApprove && (
-          <button
-            className="sc-btn-primary"
-            disabled={isApproving || !targetApproveId || isApproved}
-            onClick={() => void approveById(targetApproveId)}
-            type="button"
-          >
-            <svg
-              aria-hidden="true"
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-              <polyline points="22 4 12 14.01 9 11.01" />
-            </svg>
-            <span>
-              {isApproving
-                ? 'Posting…'
-                : 'Approve & Post Ledger Adjustments'}
-            </span>
-          </button>
-        )}
       </section>
 
       {loadError && (
@@ -442,9 +434,23 @@ export default function CountsPage() {
       )}
 
       {submission && (
-        <div className="sc-alert sc-alert--success" role="status">
+        <div
+          className={`sc-alert ${
+            submission.status === 'REJECTED' ? 'sc-alert--error' : 'sc-alert--success'
+          }`}
+          role="status"
+        >
           <span>
-            <strong>Count submitted.</strong> Count ID:{' '}
+            <strong>
+              {submission.status === 'DRAFT'
+                ? 'Count draft saved.'
+                : submission.status === 'APPROVED'
+                  ? 'Count complete.'
+                  : submission.status === 'REJECTED'
+                    ? 'Count rejected.'
+                    : 'Count submitted.'}
+            </strong>{' '}
+            Count ID:{' '}
             <code className="sc-mono">{submission.countId}</code> · Status:{' '}
             <strong>{submission.status}</strong>
           </span>
@@ -458,8 +464,8 @@ export default function CountsPage() {
             <span aria-hidden="true" className="sc-badge-dot" />
             <span>
               {submission.requiresEscalation
-                ? 'Requires Admin Escalation'
-                : 'Within Standard Approval'}
+                ? 'Requires Central Approval'
+                : 'Standard Approval'}
             </span>
           </span>
         </div>
@@ -496,6 +502,7 @@ export default function CountsPage() {
             </span>
             <button
               className="sc-btn-secondary"
+              disabled={hasSavedDraft}
               onClick={addLine}
               type="button"
             >
@@ -510,7 +517,7 @@ export default function CountsPage() {
               <thead>
                 <tr>
                   <th scope="col">Item Code / Product</th>
-                  <th scope="col">Scanned IMEI / Serial</th>
+                  <th scope="col">Scanned IMEI / Serial (one per line)</th>
                   <th className="right" scope="col">
                     Physical Counted
                   </th>
@@ -527,6 +534,7 @@ export default function CountsPage() {
                       <select
                         aria-label={`Product for line ${index + 1}`}
                         className="sc-select"
+                        disabled={hasSavedDraft}
                         onChange={(e) =>
                           updateLine(index, { productId: e.target.value })
                         }
@@ -546,17 +554,17 @@ export default function CountsPage() {
                     </td>
 
                     <td>
-                      <input
+                      <textarea
                         aria-label={`Scanned identifier for line ${index + 1}`}
                         className="sc-input sc-input--mono"
+                        disabled={hasSavedDraft}
                         onChange={(e) =>
                           updateLine(index, {
                             scannedIdentifier: e.target.value,
                           })
                         }
-                        onKeyDown={(e) => handleScannerEnter(e, index)}
-                        placeholder="Scan IMEI / Serial (optional)..."
-                        type="text"
+                        placeholder="Scan one IMEI / serial per line..."
+                        rows={3}
                         value={line.scannedIdentifier}
                       />
                     </td>
@@ -565,13 +573,11 @@ export default function CountsPage() {
                       <input
                         aria-label={`Physical counted quantity for line ${index + 1}`}
                         className="sc-input sc-input--num"
+                        disabled={hasSavedDraft}
                         min={0}
                         onChange={(e) =>
                           updateLine(index, { countedQty: e.target.value })
                         }
-                        ref={(el) => {
-                          quantityInputRefs.current[index] = el
-                        }}
                         required
                         step={1}
                         type="number"
@@ -584,6 +590,7 @@ export default function CountsPage() {
                         <select
                           aria-label={`Adjustment reason for line ${index + 1}`}
                           className="sc-select"
+                          disabled={hasSavedDraft}
                           onChange={(e) =>
                             updateLine(index, {
                               adjustmentReason: e.target.value as
@@ -605,6 +612,7 @@ export default function CountsPage() {
                           <input
                             aria-label={`Reason note for line ${index + 1}`}
                             className="sc-input"
+                            disabled={hasSavedDraft}
                             onChange={(e) =>
                               updateLine(index, { reasonNote: e.target.value })
                             }
@@ -621,6 +629,7 @@ export default function CountsPage() {
                       <button
                         aria-label={`Remove line ${index + 1}`}
                         className="sc-remove-btn"
+                        disabled={hasSavedDraft}
                         onClick={() => removeLine(index)}
                         type="button"
                       >
@@ -648,79 +657,54 @@ export default function CountsPage() {
           </div>
 
           <footer className="sc-card-footer">
+            <div className="sc-notice" role="note">
+              <strong>What happens when you submit:</strong> zero variance completes the count
+              immediately. Any non-zero variance (a different quantity, or a missing or unexpected
+              serial/IMEI) moves it to <strong>Pending approval</strong>.{' '}
+              <strong>Live stock balances and the ledger are not changed</strong> until a manager
+              approves.
+            </div>
             <p className="sc-footer-hint">
               Blind Count Mode: System expected quantities remain hidden during
               entry to ensure independent verification.
             </p>
             <button
               className="sc-btn-primary"
-              disabled={isSubmitting || isLoading}
+              disabled={
+                isSubmitting ||
+                isLoading ||
+                (!hasSavedDraft && locations.length === 0)
+              }
               type="submit"
             >
-              {isSubmitting ? 'Submitting…' : 'Submit Physical Count'}
+              {isSubmitting
+                ? 'Submitting…'
+                : hasSavedDraft
+                  ? 'Retry Count Submission'
+                  : 'Submit Physical Count'}
             </button>
           </footer>
         </form>
       </section>
 
-      {/* Approval Lookup Card */}
+      {activeCountId && (
+        <CountReviewPanel
+          countId={activeCountId}
+          onChanged={() => {
+            setRefreshKey((key) => key + 1)
+            showToast('Adjustment approved and posted to the ledger')
+          }}
+          refreshKey={refreshKey}
+          role={user?.role}
+        />
+      )}
+
       {canApprove && (
-        <section aria-label="Approve Submitted Count" className="sc-card">
-          <header className="sc-card-header">
-            <div className="sc-card-title-row">
-              <h2 className="sc-card-title">
-                Approve Count &amp; Post Ledger Adjustments
-              </h2>
-            </div>
-            <span className="sc-auditor-text">
-              Role: {user?.role}
-            </span>
-          </header>
-
-          <form
-            className="sc-approval-bar"
-            onSubmit={handleApproveFormSubmit}
-          >
-            <label className="sc-session-field">
-              <span className="sc-eyebrow">Count ID</span>
-              <input
-                className="sc-input sc-input--mono"
-                onChange={(e) => setApprovalCountId(e.target.value)}
-                placeholder="Paste submitted Count UUID..."
-                required
-                type="text"
-                value={approvalCountId}
-              />
-            </label>
-            <button
-              className="sc-btn-primary"
-              disabled={isApproving}
-              type="submit"
-            >
-              {isApproving ? 'Approving…' : 'Approve & Post'}
-            </button>
-          </form>
-
-          {approvalError && (
-            <div
-              className="sc-alert sc-alert--error"
-              role="alert"
-              style={{ margin: '0 16px 16px' }}
-            >
-              {approvalError}
-            </div>
-          )}
-
-          {approvalNotice && (
-            <div
-              className="sc-alert sc-alert--success"
-              role="status"
-              style={{ margin: '0 16px 16px' }}
-            >
-              {approvalNotice}
-            </div>
-          )}
-        </section>
+        <CountApprovalQueue
+          onReview={setActiveCountId}
+          refreshKey={refreshKey}
+          selectedId={activeCountId}
+        />
       )}
 
       {toastMessage && (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
@@ -25,6 +26,12 @@ interface ProductOption {
   is_serialized: boolean
 }
 
+interface LocationOption {
+  id: string
+  code: string
+  name: string
+}
+
 interface AvailableUnit {
   unitId: string
   productId: string
@@ -40,6 +47,7 @@ interface QueuedDispatchItem {
   key: string
   productId: string
   unitId?: string
+  sourceLocationId?: string | null
   identifier: string
   productLabel: string
   sku: string
@@ -136,11 +144,15 @@ export default function TransfersPage() {
   const { notify } = useRealtime()
   const scanInputRef = useRef<HTMLInputElement | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+  const availableUnitsRequestRef = useRef(0)
+  const fromSiteRef = useRef('')
 
   const [activeTab, setActiveTab] = useState<TransferTab>('dispatch')
   const [sites, setSites] = useState<SiteOption[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
   const [availableUnits, setAvailableUnits] = useState<AvailableUnit[]>([])
+  const [sourceLocations, setSourceLocations] = useState<LocationOption[]>([])
+  const [quantityLocation, setQuantityLocation] = useState('')
   const [isLoadingOptions, setIsLoadingOptions] = useState(true)
   const [optionsError, setOptionsError] = useState('')
 
@@ -197,17 +209,15 @@ export default function TransfersPage() {
   }, [])
 
   const loadAvailableUnits = useCallback(async (siteId: string) => {
-    if (!siteId) {
-      setAvailableUnits([])
-      return
-    }
+    const requestId = ++availableUnitsRequestRef.current
+    if (!siteId) return
     try {
       const response = await apiRequest<{ items: AvailableUnit[] }>(
         `/transfers/available-units?siteId=${encodeURIComponent(siteId)}`,
       )
-      setAvailableUnits(response.items)
+      if (requestId === availableUnitsRequestRef.current) setAvailableUnits(response.items)
     } catch (error) {
-      setDispatchError(formatTransferError(error, 'dispatch'))
+      if (requestId === availableUnitsRequestRef.current) setDispatchError(formatTransferError(error, 'dispatch'))
     }
   }, [])
 
@@ -267,12 +277,15 @@ export default function TransfersPage() {
             user?.assignedSiteIds.includes(site.id) === true,
         )
         if (defaultFrom) {
-          setFromSiteId(defaultFrom.id)
-          void loadAvailableUnits(defaultFrom.id)
+          if (!fromSiteRef.current) {
+            fromSiteRef.current = defaultFrom.id
+            setFromSiteId(defaultFrom.id)
+            void loadAvailableUnits(defaultFrom.id)
+          }
           const defaultTo = siteResponse.items.find(
             (site) => site.id !== defaultFrom.id,
           )
-          if (defaultTo) setToSiteId(defaultTo.id)
+          if (defaultTo) setToSiteId((current) => current || defaultTo.id)
         }
       })
       .catch((error: unknown) => {
@@ -292,6 +305,22 @@ export default function TransfersPage() {
       active = false
     }
   }, [loadAvailableUnits, user?.assignedSiteIds, user?.role])
+
+  useEffect(() => {
+    let active = true
+    if (fromSiteId) {
+      void apiRequest<{ items: LocationOption[] }>(
+        `/sites/${encodeURIComponent(fromSiteId)}/locations`,
+      )
+        .then((response) => {
+          if (active) setSourceLocations(response.items)
+        })
+        .catch((error: unknown) => {
+          if (active) setDispatchError(formatTransferError(error, 'dispatch'))
+        })
+    }
+    return () => { active = false }
+  }, [fromSiteId])
 
   const fromSite = sites.find((site) => site.id === fromSiteId)
   const toSite = sites.find((site) => site.id === toSiteId)
@@ -393,7 +422,12 @@ export default function TransfersPage() {
   })
 
   function handleFromSiteChange(siteId: string) {
+    fromSiteRef.current = siteId
+    availableUnitsRequestRef.current += 1
+    setAvailableUnits([])
     setFromSiteId(siteId)
+    setSourceLocations([])
+    setQuantityLocation('')
     setQueuedItems([])
     setManualUnitId('')
     void loadAvailableUnits(siteId)
@@ -455,8 +489,14 @@ export default function TransfersPage() {
       (p) => !p.is_serialized && p.sku.toLowerCase() === needle,
     )
     if (matchedProduct) {
+      if (!quantityLocation) {
+        setDispatchError('Select a quantity source location before scanning a SKU.')
+        return
+      }
+      const sourceLocationId = quantityLocation === 'unassigned' ? null : quantityLocation
+      const locationLabel = sourceLocations.find((location) => location.id === sourceLocationId)?.code ?? 'Unassigned'
       const existingIdx = queuedItems.findIndex(
-        (item) => !item.isSerialized && item.productId === matchedProduct.id,
+        (item) => !item.isSerialized && item.productId === matchedProduct.id && item.sourceLocationId === sourceLocationId,
       )
       if (existingIdx >= 0) {
         setQueuedItems((prev) =>
@@ -469,12 +509,13 @@ export default function TransfersPage() {
       } else {
         setQueuedItems((prev) => [
           {
-            key: `qty-${matchedProduct.id}`,
+            key: `qty-${matchedProduct.id}-${quantityLocation}`,
             productId: matchedProduct.id,
+            sourceLocationId,
             identifier: 'QTY-TRACKED',
             productLabel: `${matchedProduct.brand} ${matchedProduct.model_name}${matchedProduct.variant_spec ? ` · ${matchedProduct.variant_spec}` : ''}`,
             sku: matchedProduct.sku,
-            sourceLabel: fromSite ? `${fromSite.code} · Qty: 1` : 'Qty: 1',
+            sourceLabel: `${fromSite?.code ?? ''} · ${locationLabel}`,
             quantity: 1,
             isSerialized: false,
           },
@@ -523,22 +564,27 @@ export default function TransfersPage() {
       return
     }
 
+    if (!fromSiteId || !quantityLocation) {
+      setDispatchError('Select a From Site and quantity source location.')
+      return
+    }
     const qty = Number(manualQty)
     if (!Number.isInteger(qty) || qty < 1) {
       setDispatchError('Quantity must be a positive integer.')
       return
     }
 
+    const sourceLocationId = quantityLocation === 'unassigned' ? null : quantityLocation
+    const locationLabel = sourceLocations.find((location) => location.id === sourceLocationId)?.code ?? 'Unassigned'
     setQueuedItems((prev) => [
       {
         key: `qty-${selectedManualProduct.id}-${Date.now()}`,
         productId: selectedManualProduct.id,
+        sourceLocationId,
         identifier: 'QTY-TRACKED',
         productLabel: `${selectedManualProduct.brand} ${selectedManualProduct.model_name}`,
         sku: selectedManualProduct.sku,
-        sourceLabel: fromSite
-          ? `${fromSite.code} · Qty: ${qty}`
-          : `Qty: ${qty}`,
+        sourceLabel: `${fromSite?.code ?? ''} · ${locationLabel}`,
         quantity: qty,
         isSerialized: false,
       },
@@ -586,6 +632,7 @@ export default function TransfersPage() {
           items: queuedItems.map((item) => ({
             productId: item.productId,
             ...(item.unitId ? { unitId: item.unitId } : {}),
+            ...(!item.isSerialized ? { sourceLocationId: item.sourceLocationId } : {}),
             quantity: item.quantity,
           })),
         }),
@@ -793,6 +840,7 @@ export default function TransfersPage() {
 
   return (
     <section className="tr-page">
+      <Link to="/transfers/board">View transfers &amp; stock in transit →</Link>
       {/* Page Title & Top Sub-Tabs */}
       <header className="tr-header">
         <div>
@@ -940,6 +988,24 @@ export default function TransfersPage() {
               </label>
             </div>
 
+            <label className="tr-field">
+              <span className="tr-label">Quantity source location (for SKU scans and manual lines)</span>
+              <select
+                className="tr-select"
+                disabled={!fromSiteId}
+                onChange={(e) => setQuantityLocation(e.target.value)}
+                value={quantityLocation}
+              >
+                <option value="">Select a source location…</option>
+                {sourceLocations.map((location) => (
+                  <option key={location.id} value={location.id}>
+                    {location.code} · {location.name}
+                  </option>
+                ))}
+                <option value="unassigned">Unassigned legacy stock</option>
+              </select>
+            </label>
+
             {/* Rapid Barcode Scan-to-Add Box */}
             <form className="tr-scan-bar" onSubmit={handleScanQueue}>
               <label
@@ -1082,7 +1148,7 @@ export default function TransfersPage() {
                         <td>{item.productLabel}</td>
                         <td className="tr-mono tr-cell-muted">{item.sku}</td>
                         <td className="tr-mono tr-cell-muted">
-                          {item.sourceLabel}
+                          {item.sourceLabel}{!item.isSerialized ? ` · Qty: ${item.quantity}` : ''}
                         </td>
                         <td className="right">
                           <button

@@ -1,0 +1,258 @@
+.tb-page {
+  --tb-surface: #111827;
+  --tb-surface-2: #1e293b;
+  --tb-border: #334155;
+  --tb-text: #f8fafc;
+  --tb-muted: #94a3b8;
+  --tb-primary: #2563eb;
+  --tb-warn: #f59e0b;
+  --tb-ok: #10b981;
+  --tb-err: #ef4444;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  color: var(--tb-text);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.tb-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.tb-title {
+  margin: 0;
+  font-size: 18px;
+}
+
+.tb-link {
+  color: #93c5fd;
+  font-size: 13px;
+}
+
+.tb-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+}
+
+.tb-stat {
+  background: var(--tb-surface);
+  border: 1px solid var(--tb-border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tb-stat-value {
+  font-size: 24px;
+}
+
+.tb-eyebrow {
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--tb-muted);
+}
+
+.tb-muted {
+  color: var(--tb-muted);
+  font-size: 12px;
+}
+
+.tb-mono {
+  font-family: 'Spline Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tb-card {
+  background: var(--tb-surface);
+  border: 1px solid var(--tb-border);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.tb-card-header,
+.tb-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  flex-wrap: wrap;
+}
+
+.tb-pad {
+  padding: 0 16px;
+}
+
+.tb-filters {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--tb-border);
+}
+
+.tb-input {
+  background: var(--tb-surface-2);
+  border: 1px solid var(--tb-border);
+  border-radius: 6px;
+  color: var(--tb-text);
+  padding: 6px 8px;
+  font-size: 13px;
+  min-width: 140px;
+}
+
+.tb-input--num {
+  min-width: 0;
+  width: 80px;
+  text-align: right;
+}
+
+.tb-btn {
+  background: var(--tb-surface-2);
+  border: 1px solid var(--tb-border);
+  color: var(--tb-text);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tb-btn--primary {
+  background: var(--tb-primary);
+  border-color: var(--tb-primary);
+}
+
+.tb-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tb-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.tb-table th,
+.tb-table td {
+  text-align: left;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--tb-border);
+  vertical-align: top;
+}
+
+.tb-table th.right,
+.tb-table td.right {
+  text-align: right;
+}
+
+.tb-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tb-border);
+}
+
+.tb-badge--draft {
+  color: #c7d2fe;
+}
+
+.tb-badge--dispatched {
+  color: #fde68a;
+  border-color: var(--tb-warn);
+}
+
+.tb-badge--received {
+  color: #a7f3d0;
+  border-color: var(--tb-ok);
+}
+
+.tb-alert {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-radius: 6px;
+  padding: 10px 14px;
+  font-size: 13px;
+  margin: 12px 16px;
+}
+
+.tb-page > .tb-alert {
+  margin: 0;
+}
+
+.tb-alert ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.tb-alert--error {
+  background: #7f1d1d;
+  border: 1px solid var(--tb-err);
+  color: #fecaca;
+}
+
+.tb-alert--success {
+  background: #064e3b;
+  border: 1px solid var(--tb-ok);
+  color: #a7f3d0;
+}
+
+.tb-tag {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  margin-top: 4px;
+}
+
+.tb-tag--ok {
+  background: #064e3b;
+  color: #a7f3d0;
+}
+
+.tb-tag--warn {
+  background: #78350f;
+  color: #fde68a;
+}
+
+.tb-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.tb-check {
+  font-size: 12px;
+  color: var(--tb-muted);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.tb-field-error {
+  color: #fca5a5;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.tb-note {
+  display: block;
+  padding: 12px 16px;
+}
+
+.tb-note textarea {
+  width: 100%;
+  box-sizing: border-box;
+}

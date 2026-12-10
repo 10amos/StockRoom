@@ -9,7 +9,7 @@
       "namespace": "public"
     },
     "count_lines": {
-      "model": "CountLines",
+      "model": "StockCountItem",
       "namespace": "public"
     },
     "import_batch_rows": {
@@ -33,7 +33,7 @@
       "namespace": "public"
     },
     "po_lines": {
-      "model": "PoLines",
+      "model": "PurchaseOrderLine",
       "namespace": "public"
     },
     "products": {
@@ -41,7 +41,15 @@
       "namespace": "public"
     },
     "purchase_orders": {
-      "model": "PurchaseOrders",
+      "model": "PurchaseOrder",
+      "namespace": "public"
+    },
+    "purchase_receipt_lines": {
+      "model": "PurchaseReceiptLine",
+      "namespace": "public"
+    },
+    "purchase_receipts": {
+      "model": "PurchaseReceipt",
       "namespace": "public"
     },
     "sites": {
@@ -57,7 +65,7 @@
       "namespace": "public"
     },
     "stock_counts": {
-      "model": "StockCounts",
+      "model": "StockCount",
       "namespace": "public"
     },
     "stock_ledger": {
@@ -257,7 +265,22 @@
                   ]
                 },
                 "to": {
-                  "model": "PurchaseOrders",
+                  "model": "PurchaseOrder",
+                  "namespace": "public"
+                }
+              },
+              "purchaseReceipts": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "companyId"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceipt",
                   "namespace": "public"
                 }
               },
@@ -317,7 +340,7 @@
                   ]
                 },
                 "to": {
-                  "model": "StockCounts",
+                  "model": "StockCount",
                   "namespace": "public"
                 }
               },
@@ -402,136 +425,6 @@
               },
               "namespaceId": "public",
               "table": "companies"
-            }
-          },
-          "CountLines": {
-            "fields": {
-              "adjustmentReason": {
-                "nullable": true,
-                "type": {
-                  "codecId": "sql/varchar@1",
-                  "kind": "scalar",
-                  "typeParams": {
-                    "length": 40
-                  }
-                }
-              },
-              "countId": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/uuid@1",
-                  "kind": "scalar"
-                }
-              },
-              "countedQty": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/int4@1",
-                  "kind": "scalar"
-                }
-              },
-              "id": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/uuid@1",
-                  "kind": "scalar"
-                }
-              },
-              "productId": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/uuid@1",
-                  "kind": "scalar"
-                }
-              },
-              "reasonNote": {
-                "nullable": true,
-                "type": {
-                  "codecId": "pg/text@1",
-                  "kind": "scalar"
-                }
-              },
-              "scannedIdentifier": {
-                "nullable": true,
-                "type": {
-                  "codecId": "sql/varchar@1",
-                  "kind": "scalar",
-                  "typeParams": {
-                    "length": 80
-                  }
-                }
-              },
-              "systemQty": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/int4@1",
-                  "kind": "scalar"
-                }
-              }
-            },
-            "relations": {
-              "count": {
-                "cardinality": "N:1",
-                "nullable": false,
-                "on": {
-                  "localFields": [
-                    "countId"
-                  ],
-                  "targetFields": [
-                    "id"
-                  ]
-                },
-                "to": {
-                  "model": "StockCounts",
-                  "namespace": "public"
-                }
-              },
-              "product": {
-                "cardinality": "N:1",
-                "nullable": false,
-                "on": {
-                  "localFields": [
-                    "productId"
-                  ],
-                  "targetFields": [
-                    "id"
-                  ]
-                },
-                "to": {
-                  "model": "Products",
-                  "namespace": "public"
-                }
-              }
-            },
-            "storage": {
-              "fields": {
-                "adjustmentReason": {
-                  "column": "adjustment_reason"
-                },
-                "countId": {
-                  "column": "count_id"
-                },
-                "countedQty": {
-                  "column": "counted_qty"
-                },
-                "id": {
-                  "column": "id"
-                },
-                "productId": {
-                  "column": "product_id"
-                },
-                "reasonNote": {
-                  "column": "reason_note"
-                },
-                "scannedIdentifier": {
-                  "column": "scanned_identifier"
-                },
-                "systemQty": {
-                  "column": "system_qty"
-                }
-              },
-              "namespaceId": "public",
-              "table": "count_lines"
             }
           },
           "ImportBatchRows": {
@@ -910,6 +803,13 @@
                   "kind": "scalar"
                 }
               },
+              "purchaseReceiptLineId": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
               "serialNumber": {
                 "nullable": true,
                 "type": {
@@ -994,6 +894,22 @@
                 },
                 "to": {
                   "model": "Products",
+                  "namespace": "public"
+                }
+              },
+              "purchaseReceiptLine": {
+                "cardinality": "N:1",
+                "nullable": true,
+                "on": {
+                  "localFields": [
+                    "purchaseReceiptLineId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceiptLine",
                   "namespace": "public"
                 }
               },
@@ -1093,6 +1009,9 @@
                 },
                 "productId": {
                   "column": "product_id"
+                },
+                "purchaseReceiptLineId": {
+                  "column": "purchase_receipt_line_id"
                 },
                 "serialNumber": {
                   "column": "serial_number"
@@ -1480,6 +1399,21 @@
                   "namespace": "public"
                 }
               },
+              "purchaseReceipts": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "locationId"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceipt",
+                  "namespace": "public"
+                }
+              },
               "site": {
                 "cardinality": "N:1",
                 "nullable": false,
@@ -1496,6 +1430,21 @@
                   "namespace": "public"
                 }
               },
+              "stockCounts": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "locationId"
+                  ]
+                },
+                "to": {
+                  "model": "StockCount",
+                  "namespace": "public"
+                }
+              },
               "stockLedgers": {
                 "cardinality": "1:N",
                 "on": {
@@ -1508,6 +1457,21 @@
                 },
                 "to": {
                   "model": "StockLedger",
+                  "namespace": "public"
+                }
+              },
+              "transferItems": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "sourceLocationId"
+                  ]
+                },
+                "to": {
+                  "model": "TransferItems",
                   "namespace": "public"
                 }
               }
@@ -1559,100 +1523,6 @@
               },
               "namespaceId": "public",
               "table": "locations"
-            }
-          },
-          "PoLines": {
-            "fields": {
-              "id": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/uuid@1",
-                  "kind": "scalar"
-                }
-              },
-              "orderedQty": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/int4@1",
-                  "kind": "scalar"
-                }
-              },
-              "poId": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/uuid@1",
-                  "kind": "scalar"
-                }
-              },
-              "productId": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/uuid@1",
-                  "kind": "scalar"
-                }
-              },
-              "receivedQty": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/int4@1",
-                  "kind": "scalar"
-                }
-              }
-            },
-            "relations": {
-              "po": {
-                "cardinality": "N:1",
-                "nullable": false,
-                "on": {
-                  "localFields": [
-                    "poId"
-                  ],
-                  "targetFields": [
-                    "id"
-                  ]
-                },
-                "to": {
-                  "model": "PurchaseOrders",
-                  "namespace": "public"
-                }
-              },
-              "product": {
-                "cardinality": "N:1",
-                "nullable": false,
-                "on": {
-                  "localFields": [
-                    "productId"
-                  ],
-                  "targetFields": [
-                    "id"
-                  ]
-                },
-                "to": {
-                  "model": "Products",
-                  "namespace": "public"
-                }
-              }
-            },
-            "storage": {
-              "fields": {
-                "id": {
-                  "column": "id"
-                },
-                "orderedQty": {
-                  "column": "ordered_qty"
-                },
-                "poId": {
-                  "column": "po_id"
-                },
-                "productId": {
-                  "column": "product_id"
-                },
-                "receivedQty": {
-                  "column": "received_qty"
-                }
-              },
-              "namespaceId": "public",
-              "table": "po_lines"
             }
           },
           "Products": {
@@ -1804,7 +1674,7 @@
                   "namespace": "public"
                 }
               },
-              "countLines": {
+              "countItems": {
                 "cardinality": "1:N",
                 "on": {
                   "localFields": [
@@ -1815,7 +1685,7 @@
                   ]
                 },
                 "to": {
-                  "model": "CountLines",
+                  "model": "StockCountItem",
                   "namespace": "public"
                 }
               },
@@ -1860,7 +1730,7 @@
                   ]
                 },
                 "to": {
-                  "model": "PoLines",
+                  "model": "PurchaseOrderLine",
                   "namespace": "public"
                 }
               },
@@ -1944,7 +1814,7 @@
               "table": "products"
             }
           },
-          "PurchaseOrders": {
+          "PurchaseOrder": {
             "fields": {
               "companyId": {
                 "nullable": false,
@@ -2036,7 +1906,22 @@
                   ]
                 },
                 "to": {
-                  "model": "PoLines",
+                  "model": "PurchaseOrderLine",
+                  "namespace": "public"
+                }
+              },
+              "purchaseReceipts": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "poId"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceipt",
                   "namespace": "public"
                 }
               },
@@ -2083,6 +1968,391 @@
               },
               "namespaceId": "public",
               "table": "purchase_orders"
+            }
+          },
+          "PurchaseOrderLine": {
+            "fields": {
+              "id": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "orderedQuantity": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              },
+              "poId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "productId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "receivedQuantity": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              }
+            },
+            "relations": {
+              "po": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "poId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseOrder",
+                  "namespace": "public"
+                }
+              },
+              "product": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "productId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Products",
+                  "namespace": "public"
+                }
+              },
+              "receiptLines": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "poLineId"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceiptLine",
+                  "namespace": "public"
+                }
+              }
+            },
+            "storage": {
+              "fields": {
+                "id": {
+                  "column": "id"
+                },
+                "orderedQuantity": {
+                  "column": "ordered_qty"
+                },
+                "poId": {
+                  "column": "po_id"
+                },
+                "productId": {
+                  "column": "product_id"
+                },
+                "receivedQuantity": {
+                  "column": "received_qty"
+                }
+              },
+              "namespaceId": "public",
+              "table": "po_lines"
+            }
+          },
+          "PurchaseReceipt": {
+            "fields": {
+              "companyId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "createdAt": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "precision": 6
+                  }
+                }
+              },
+              "id": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "locationId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "notes": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
+              "poId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "receivedAt": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "precision": 6
+                  }
+                }
+              },
+              "receivedBy": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              }
+            },
+            "relations": {
+              "company": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "companyId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Companies",
+                  "namespace": "public"
+                }
+              },
+              "location": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "locationId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Locations",
+                  "namespace": "public"
+                }
+              },
+              "purchaseOrder": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "poId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseOrder",
+                  "namespace": "public"
+                }
+              },
+              "receiptLines": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "receiptId"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceiptLine",
+                  "namespace": "public"
+                }
+              },
+              "receivedByUser": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "receivedBy"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Users",
+                  "namespace": "public"
+                }
+              }
+            },
+            "storage": {
+              "fields": {
+                "companyId": {
+                  "column": "company_id"
+                },
+                "createdAt": {
+                  "column": "created_at"
+                },
+                "id": {
+                  "column": "id"
+                },
+                "locationId": {
+                  "column": "location_id"
+                },
+                "notes": {
+                  "column": "notes"
+                },
+                "poId": {
+                  "column": "po_id"
+                },
+                "receivedAt": {
+                  "column": "received_at"
+                },
+                "receivedBy": {
+                  "column": "received_by"
+                }
+              },
+              "namespaceId": "public",
+              "table": "purchase_receipts"
+            }
+          },
+          "PurchaseReceiptLine": {
+            "fields": {
+              "id": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "poLineId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "receiptId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "receivedQuantity": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              }
+            },
+            "relations": {
+              "inventoryUnits": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "purchaseReceiptLineId"
+                  ]
+                },
+                "to": {
+                  "model": "InventoryUnits",
+                  "namespace": "public"
+                }
+              },
+              "poLine": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "poLineId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseOrderLine",
+                  "namespace": "public"
+                }
+              },
+              "receipt": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "receiptId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceipt",
+                  "namespace": "public"
+                }
+              }
+            },
+            "storage": {
+              "fields": {
+                "id": {
+                  "column": "id"
+                },
+                "poLineId": {
+                  "column": "po_line_id"
+                },
+                "receiptId": {
+                  "column": "receipt_id"
+                },
+                "receivedQuantity": {
+                  "column": "received_qty"
+                }
+              },
+              "namespaceId": "public",
+              "table": "purchase_receipt_lines"
             }
           },
           "Sites": {
@@ -2217,7 +2487,7 @@
                   ]
                 },
                 "to": {
-                  "model": "PurchaseOrders",
+                  "model": "PurchaseOrder",
                   "namespace": "public"
                 }
               },
@@ -2247,7 +2517,7 @@
                   ]
                 },
                 "to": {
-                  "model": "StockCounts",
+                  "model": "StockCount",
                   "namespace": "public"
                 }
               },
@@ -2670,7 +2940,7 @@
               "table": "staff_roles"
             }
           },
-          "StockCounts": {
+          "StockCount": {
             "fields": {
               "approvedAt": {
                 "nullable": true,
@@ -2720,6 +2990,37 @@
                   "kind": "scalar"
                 }
               },
+              "locationId": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "rejectedAt": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "precision": 6
+                  }
+                }
+              },
+              "rejectedBy": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "rejectionReason": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
               "requiresEscalation": {
                 "nullable": false,
                 "type": {
@@ -2750,12 +3051,45 @@
                   "codecId": "sql/varchar@1",
                   "kind": "scalar",
                   "typeParams": {
-                    "length": 20
+                    "length": 24
                   }
+                }
+              },
+              "submittedAt": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "precision": 6
+                  }
+                }
+              },
+              "submittedBy": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
                 }
               }
             },
             "relations": {
+              "approvedByUser": {
+                "cardinality": "N:1",
+                "nullable": true,
+                "on": {
+                  "localFields": [
+                    "approvedBy"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Users",
+                  "namespace": "public"
+                }
+              },
               "company": {
                 "cardinality": "N:1",
                 "nullable": false,
@@ -2772,7 +3106,23 @@
                   "namespace": "public"
                 }
               },
-              "countLines": {
+              "createdByUser": {
+                "cardinality": "N:1",
+                "nullable": true,
+                "on": {
+                  "localFields": [
+                    "createdBy"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Users",
+                  "namespace": "public"
+                }
+              },
+              "items": {
                 "cardinality": "1:N",
                 "on": {
                   "localFields": [
@@ -2783,7 +3133,39 @@
                   ]
                 },
                 "to": {
-                  "model": "CountLines",
+                  "model": "StockCountItem",
+                  "namespace": "public"
+                }
+              },
+              "location": {
+                "cardinality": "N:1",
+                "nullable": true,
+                "on": {
+                  "localFields": [
+                    "locationId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Locations",
+                  "namespace": "public"
+                }
+              },
+              "rejectedByUser": {
+                "cardinality": "N:1",
+                "nullable": true,
+                "on": {
+                  "localFields": [
+                    "rejectedBy"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Users",
                   "namespace": "public"
                 }
               },
@@ -2803,28 +3185,12 @@
                   "namespace": "public"
                 }
               },
-              "users": {
+              "submittedByUser": {
                 "cardinality": "N:1",
                 "nullable": true,
                 "on": {
                   "localFields": [
-                    "approvedBy"
-                  ],
-                  "targetFields": [
-                    "id"
-                  ]
-                },
-                "to": {
-                  "model": "Users",
-                  "namespace": "public"
-                }
-              },
-              "usersUsers": {
-                "cardinality": "N:1",
-                "nullable": true,
-                "on": {
-                  "localFields": [
-                    "createdBy"
+                    "submittedBy"
                   ],
                   "targetFields": [
                     "id"
@@ -2856,6 +3222,18 @@
                 "id": {
                   "column": "id"
                 },
+                "locationId": {
+                  "column": "location_id"
+                },
+                "rejectedAt": {
+                  "column": "rejected_at"
+                },
+                "rejectedBy": {
+                  "column": "rejected_by"
+                },
+                "rejectionReason": {
+                  "column": "rejection_reason"
+                },
                 "requiresEscalation": {
                   "column": "requires_escalation"
                 },
@@ -2867,10 +3245,176 @@
                 },
                 "status": {
                   "column": "status"
+                },
+                "submittedAt": {
+                  "column": "submitted_at"
+                },
+                "submittedBy": {
+                  "column": "submitted_by"
                 }
               },
               "namespaceId": "public",
               "table": "stock_counts"
+            }
+          },
+          "StockCountItem": {
+            "fields": {
+              "adjustmentReason": {
+                "nullable": true,
+                "type": {
+                  "codecId": "sql/varchar@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "length": 40
+                  }
+                }
+              },
+              "countId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "countedIdentifiers": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/jsonb@1",
+                  "kind": "scalar"
+                }
+              },
+              "countedQuantity": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              },
+              "expectedQuantity": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              },
+              "expectedUnits": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/jsonb@1",
+                  "kind": "scalar"
+                }
+              },
+              "id": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "productId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "reasonNote": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
+              "scannedIdentifier": {
+                "nullable": true,
+                "type": {
+                  "codecId": "sql/varchar@1",
+                  "kind": "scalar",
+                  "typeParams": {
+                    "length": 80
+                  }
+                }
+              },
+              "variance": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              }
+            },
+            "relations": {
+              "count": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "countId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "StockCount",
+                  "namespace": "public"
+                }
+              },
+              "product": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "productId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Products",
+                  "namespace": "public"
+                }
+              }
+            },
+            "storage": {
+              "fields": {
+                "adjustmentReason": {
+                  "column": "adjustment_reason"
+                },
+                "countId": {
+                  "column": "count_id"
+                },
+                "countedIdentifiers": {
+                  "column": "counted_identifiers"
+                },
+                "countedQuantity": {
+                  "column": "counted_qty"
+                },
+                "expectedQuantity": {
+                  "column": "system_qty"
+                },
+                "expectedUnits": {
+                  "column": "expected_units"
+                },
+                "id": {
+                  "column": "id"
+                },
+                "productId": {
+                  "column": "product_id"
+                },
+                "reasonNote": {
+                  "column": "reason_note"
+                },
+                "scannedIdentifier": {
+                  "column": "scanned_identifier"
+                },
+                "variance": {
+                  "column": "variance"
+                }
+              },
+              "namespaceId": "public",
+              "table": "count_lines"
             }
           },
           "StockLedger": {
@@ -3170,6 +3714,13 @@
                   "kind": "scalar"
                 }
               },
+              "sourceLocationId": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
               "transferId": {
                 "nullable": false,
                 "type": {
@@ -3199,6 +3750,22 @@
                 },
                 "to": {
                   "model": "Products",
+                  "namespace": "public"
+                }
+              },
+              "sourceLocation": {
+                "cardinality": "N:1",
+                "nullable": true,
+                "on": {
+                  "localFields": [
+                    "sourceLocationId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "Locations",
                   "namespace": "public"
                 }
               },
@@ -3251,6 +3818,9 @@
                 },
                 "receivedQty": {
                   "column": "received_qty"
+                },
+                "sourceLocationId": {
+                  "column": "source_location_id"
                 },
                 "transferId": {
                   "column": "transfer_id"
@@ -3922,6 +4492,21 @@
                   "namespace": "public"
                 }
               },
+              "purchaseReceipts": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "receivedBy"
+                  ]
+                },
+                "to": {
+                  "model": "PurchaseReceipt",
+                  "namespace": "public"
+                }
+              },
               "staffRoleAssignments": {
                 "cardinality": "1:N",
                 "on": {
@@ -3963,7 +4548,22 @@
                   ]
                 },
                 "to": {
-                  "model": "StockCounts",
+                  "model": "StockCount",
+                  "namespace": "public"
+                }
+              },
+              "stockCountsRejected": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "rejectedBy"
+                  ]
+                },
+                "to": {
+                  "model": "StockCount",
                   "namespace": "public"
                 }
               },
@@ -3978,7 +4578,22 @@
                   ]
                 },
                 "to": {
-                  "model": "StockCounts",
+                  "model": "StockCount",
+                  "namespace": "public"
+                }
+              },
+              "stockCountsSubmitted": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "submittedBy"
+                  ]
+                },
+                "to": {
+                  "model": "StockCount",
                   "namespace": "public"
                 }
               },
@@ -4198,9 +4813,27 @@
                   "dataType": "pg/uuid",
                   "nullable": false
                 },
+                "counted_identifiers": {
+                  "codecId": "pg/jsonb@1",
+                  "dataType": "pg/jsonb",
+                  "default": {
+                    "kind": "literal",
+                    "value": []
+                  },
+                  "nullable": false
+                },
                 "counted_qty": {
                   "codecId": "pg/int4@1",
                   "dataType": "pg/int4",
+                  "nullable": false
+                },
+                "expected_units": {
+                  "codecId": "pg/jsonb@1",
+                  "dataType": "pg/jsonb",
+                  "default": {
+                    "kind": "literal",
+                    "value": []
+                  },
                   "nullable": false
                 },
                 "id": {
@@ -4238,10 +4871,22 @@
                     "value": 0
                   },
                   "nullable": false
+                },
+                "variance": {
+                  "codecId": "pg/int4@1",
+                  "dataType": "pg/int4",
+                  "default": {
+                    "kind": "literal",
+                    "value": 0
+                  },
+                  "nullable": false
                 }
               },
               "foreignKeys": [
                 {
+                  "index": {
+                    "name": "idx_count_lines_count_product"
+                  },
                   "name": "count_lines_count_id_fkey",
                   "source": {
                     "columns": [
@@ -4276,7 +4921,16 @@
                   }
                 }
               ],
-              "indexes": [],
+              "indexes": [
+                {
+                  "columns": [
+                    "count_id",
+                    "product_id"
+                  ],
+                  "name": "idx_count_lines_count_product",
+                  "unique": false
+                }
+              ],
               "primaryKey": {
                 "columns": [
                   "id"
@@ -4573,7 +5227,7 @@
                   "name": "inventory_units_check1"
                 },
                 {
-                  "expression": "((status)::text = ANY ((ARRAY['SEALED'::character varying, 'OPEN_BOX'::character varying, 'DEMO'::character varying, 'IN_TRANSIT'::character varying, 'FAULTY'::character varying, 'AT_SERVICE_CENTRE'::character varying, 'RETURNED_TO_BRAND'::character varying, 'SOLD'::character varying])::text[]))",
+                  "expression": "((status)::text = ANY ((ARRAY['AVAILABLE'::character varying, 'SEALED'::character varying, 'OPEN_BOX'::character varying, 'DEMO'::character varying, 'IN_TRANSIT'::character varying, 'FAULTY'::character varying, 'AT_SERVICE_CENTRE'::character varying, 'RETURNED_TO_BRAND'::character varying, 'SOLD'::character varying, 'MISSING'::character varying])::text[]))",
                   "name": "inventory_units_status_check"
                 }
               ],
@@ -4657,6 +5311,11 @@
                   "dataType": "pg/uuid",
                   "nullable": false
                 },
+                "purchase_receipt_line_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": true
+                },
                 "serial_number": {
                   "codecId": "sql/varchar@1",
                   "dataType": "pg/varchar",
@@ -4692,6 +5351,24 @@
                 }
               },
               "foreignKeys": [
+                {
+                  "name": "inventory_units_purchase_receipt_line_id_fkey",
+                  "onDelete": "setNull",
+                  "source": {
+                    "columns": [
+                      "purchase_receipt_line_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "inventory_units"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipt_lines"
+                  }
+                },
                 {
                   "index": {
                     "name": "idx_units_company_site_status"
@@ -4766,6 +5443,14 @@
                 }
               ],
               "indexes": [
+                {
+                  "columns": [
+                    "purchase_receipt_line_id"
+                  ],
+                  "name": "idx_inventory_units_purchase_receipt_line",
+                  "unique": false,
+                  "where": "(purchase_receipt_line_id IS NOT NULL)"
+                },
                 {
                   "columns": [
                     "company_id",
@@ -5358,6 +6043,10 @@
                 {
                   "expression": "((mrp IS NULL) OR (mrp >= (0)::numeric))",
                   "name": "products_mrp_check"
+                },
+                {
+                  "expression": "((upper(TRIM(BOTH FROM category)) <> ALL (ARRAY['PHONE', 'PHONES', 'SMARTPHONE', 'SMARTPHONES', 'MOBILE', 'LAPTOP', 'LAPTOPS', 'TV', 'TVS', 'TELEVISION', 'TELEVISIONS'])) OR is_serialized)",
+                  "name": "products_serialized_device_check"
                 }
               ],
               "columns": {
@@ -5545,7 +6234,7 @@
             "purchase_orders": {
               "checks": [
                 {
-                  "expression": "((status)::text = ANY ((ARRAY['OPEN'::character varying, 'PARTIAL'::character varying, 'CLOSED'::character varying])::text[]))",
+                  "expression": "((status)::text = ANY ((ARRAY['OPEN'::character varying, 'PARTIAL'::character varying, 'CLOSED'::character varying, 'PARTIALLY_RECEIVED'::character varying, 'RECEIVED'::character varying])::text[]))",
                   "name": "purchase_orders_status_check"
                 }
               ],
@@ -5668,6 +6357,251 @@
                   "name": "purchase_orders_company_id_po_number_key"
                 }
               ]
+            },
+            "purchase_receipt_lines": {
+              "checks": [
+                {
+                  "expression": "(received_qty > 0)",
+                  "name": "purchase_receipt_lines_received_qty_check"
+                }
+              ],
+              "columns": {
+                "id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "default": {
+                    "expression": "gen_random_uuid()",
+                    "kind": "function"
+                  },
+                  "nullable": false
+                },
+                "po_line_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": false
+                },
+                "receipt_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": false
+                },
+                "received_qty": {
+                  "codecId": "pg/int4@1",
+                  "dataType": "pg/int4",
+                  "nullable": false
+                }
+              },
+              "foreignKeys": [
+                {
+                  "index": {
+                    "unique": [
+                      "receipt_id",
+                      "po_line_id"
+                    ]
+                  },
+                  "name": "purchase_receipt_lines_receipt_id_fkey",
+                  "source": {
+                    "columns": [
+                      "receipt_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipt_lines"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipts"
+                  }
+                },
+                {
+                  "name": "purchase_receipt_lines_po_line_id_fkey",
+                  "source": {
+                    "columns": [
+                      "po_line_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipt_lines"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "po_lines"
+                  }
+                }
+              ],
+              "indexes": [],
+              "primaryKey": {
+                "columns": [
+                  "id"
+                ],
+                "name": "purchase_receipt_lines_pkey"
+              },
+              "uniques": [
+                {
+                  "columns": [
+                    "receipt_id",
+                    "po_line_id"
+                  ],
+                  "name": "purchase_receipt_lines_receipt_id_po_line_id_key"
+                }
+              ]
+            },
+            "purchase_receipts": {
+              "columns": {
+                "company_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": false
+                },
+                "created_at": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "dataType": "pg/timestamptz",
+                  "default": {
+                    "expression": "now()",
+                    "kind": "function"
+                  },
+                  "nullable": false,
+                  "typeParams": {
+                    "precision": 6
+                  }
+                },
+                "id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "default": {
+                    "expression": "gen_random_uuid()",
+                    "kind": "function"
+                  },
+                  "nullable": false
+                },
+                "location_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": false
+                },
+                "notes": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
+                "po_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": false
+                },
+                "received_at": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "dataType": "pg/timestamptz",
+                  "default": {
+                    "expression": "now()",
+                    "kind": "function"
+                  },
+                  "nullable": false,
+                  "typeParams": {
+                    "precision": 6
+                  }
+                },
+                "received_by": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": false
+                }
+              },
+              "foreignKeys": [
+                {
+                  "index": {
+                    "name": "idx_purchase_receipts_company_po_received"
+                  },
+                  "name": "purchase_receipts_company_id_fkey",
+                  "source": {
+                    "columns": [
+                      "company_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "companies"
+                  }
+                },
+                {
+                  "name": "purchase_receipts_po_id_fkey",
+                  "source": {
+                    "columns": [
+                      "po_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_orders"
+                  }
+                },
+                {
+                  "name": "purchase_receipts_received_by_fkey",
+                  "source": {
+                    "columns": [
+                      "received_by"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "users"
+                  }
+                },
+                {
+                  "name": "purchase_receipts_location_id_fkey",
+                  "source": {
+                    "columns": [
+                      "location_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "purchase_receipts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "locations"
+                  }
+                }
+              ],
+              "indexes": [
+                {
+                  "columns": [
+                    "company_id",
+                    "po_id",
+                    "received_at"
+                  ],
+                  "name": "idx_purchase_receipts_company_po_received",
+                  "unique": false
+                }
+              ],
+              "primaryKey": {
+                "columns": [
+                  "id"
+                ],
+                "name": "purchase_receipts_pkey"
+              },
+              "uniques": []
             },
             "sites": {
               "checks": [
@@ -6090,7 +7024,7 @@
             "stock_counts": {
               "checks": [
                 {
-                  "expression": "((status)::text = ANY ((ARRAY['OPEN'::character varying, 'SUBMITTED'::character varying, 'APPROVED'::character varying])::text[]))",
+                  "expression": "((status)::text = ANY ((ARRAY['DRAFT'::character varying, 'PENDING_APPROVAL'::character varying, 'APPROVED'::character varying, 'REJECTED'::character varying])::text[]))",
                   "name": "stock_counts_status_check"
                 }
               ],
@@ -6139,6 +7073,29 @@
                   },
                   "nullable": false
                 },
+                "location_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": true
+                },
+                "rejected_at": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "dataType": "pg/timestamptz",
+                  "nullable": true,
+                  "typeParams": {
+                    "precision": 6
+                  }
+                },
+                "rejected_by": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": true
+                },
+                "rejection_reason": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
                 "requires_escalation": {
                   "codecId": "pg/bool@1",
                   "dataType": "pg/bool",
@@ -6166,12 +7123,25 @@
                   "dataType": "pg/varchar",
                   "default": {
                     "kind": "literal",
-                    "value": "OPEN"
+                    "value": "DRAFT"
                   },
                   "nullable": false,
                   "typeParams": {
-                    "length": 20
+                    "length": 24
                   }
+                },
+                "submitted_at": {
+                  "codecId": "pg/timestamptz-date@1",
+                  "dataType": "pg/timestamptz",
+                  "nullable": true,
+                  "typeParams": {
+                    "precision": 6
+                  }
+                },
+                "submitted_by": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": true
                 }
               },
               "foreignKeys": [
@@ -6227,6 +7197,57 @@
                   }
                 },
                 {
+                  "name": "stock_counts_submitted_by_fkey",
+                  "source": {
+                    "columns": [
+                      "submitted_by"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "stock_counts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "users"
+                  }
+                },
+                {
+                  "name": "stock_counts_rejected_by_fkey",
+                  "source": {
+                    "columns": [
+                      "rejected_by"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "stock_counts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "users"
+                  }
+                },
+                {
+                  "name": "stock_counts_location_id_fkey",
+                  "source": {
+                    "columns": [
+                      "location_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "stock_counts"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "locations"
+                  }
+                },
+                {
                   "name": "stock_counts_site_id_fkey",
                   "source": {
                     "columns": [
@@ -6244,7 +7265,17 @@
                   }
                 }
               ],
-              "indexes": [],
+              "indexes": [
+                {
+                  "columns": [
+                    "company_id",
+                    "status",
+                    "created_at"
+                  ],
+                  "name": "idx_stock_counts_company_status_created",
+                  "unique": false
+                }
+              ],
               "primaryKey": {
                 "columns": [
                   "id"
@@ -6529,6 +7560,11 @@
                   "dataType": "pg/int4",
                   "nullable": true
                 },
+                "source_location_id": {
+                  "codecId": "pg/uuid@1",
+                  "dataType": "pg/uuid",
+                  "nullable": true
+                },
                 "transfer_id": {
                   "codecId": "pg/uuid@1",
                   "dataType": "pg/uuid",
@@ -6590,6 +7626,23 @@
                     ],
                     "namespaceId": "public",
                     "tableName": "inventory_units"
+                  }
+                },
+                {
+                  "name": "transfer_items_source_location_id_fkey",
+                  "source": {
+                    "columns": [
+                      "source_location_id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "transfer_items"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "locations"
                   }
                 }
               ],
@@ -7238,7 +8291,7 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "7a72da4a7f61fd38d9a78221af939c7a195cba4a646552d28a819899f878ca1a"
+    "storageHash": "90dd303e4ec2c627871ececb0d050edf19fea2ef02eb1bb8c333d48ab145d7bb"
   },
   "capabilities": {
     "postgres": {

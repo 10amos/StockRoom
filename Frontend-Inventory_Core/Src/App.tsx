@@ -19,7 +19,9 @@ import LoginPage from './pages/LoginPage'
 import LookupPage from './pages/LookupPage'
 import MovementHistoryPage from './pages/MovementHistoryPage'
 import ReceiptsPage from './pages/ReceiptsPage'
+import PurchaseOrderReceivePage from './pages/PurchaseOrderReceivePage'
 import TransfersPage from './pages/TransfersPage'
+import TransferBoardPage from './pages/TransferBoardPage'
 import './App.css'
 
 function SectionPage({ title }: { title: string }) {
@@ -83,10 +85,26 @@ export default function App() {
               }
             />
             <Route
+              path="receipts/purchase-orders/:id"
+              element={
+                <ProtectedRoute allowedRoles={getAllowedRoles('/receipts')}>
+                  <PurchaseOrderReceivePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="transfers"
               element={
                 <ProtectedRoute allowedRoles={getAllowedRoles('/transfers')}>
                   <TransfersPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="transfers/board"
+              element={
+                <ProtectedRoute allowedRoles={getAllowedRoles('/transfers')}>
+                  <TransferBoardPage />
                 </ProtectedRoute>
               }
             />

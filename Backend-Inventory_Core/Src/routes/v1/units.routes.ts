@@ -21,7 +21,7 @@ router.get('/service-centre', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRA
             service.started_at AS "serviceSince",
             FLOOR(EXTRACT(EPOCH FROM (NOW() - service.started_at)) / 86400)::int AS "daysOutstanding"
      FROM inventory_units u
-     JOIN products p ON p.id = u.product_id
+     JOIN products p ON p.id = u.product_id AND p.company_id = u.company_id
      JOIN LATERAL (
        SELECT h.from_site_id, h.metadata, h.created_at AS started_at
        FROM unit_history h
@@ -30,7 +30,7 @@ router.get('/service-centre', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRA
        ORDER BY h.created_at DESC
        LIMIT 1
      ) service ON TRUE
-     LEFT JOIN sites source ON source.id = service.from_site_id
+     LEFT JOIN sites source ON source.id = service.from_site_id AND source.company_id = u.company_id
      WHERE u.company_id = $1 AND u.status = 'AT_SERVICE_CENTRE'
        AND ($3::boolean OR service.from_site_id = ANY($2::uuid[]))
      ORDER BY service.started_at ASC`,
@@ -50,7 +50,7 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
   try {
     await client.query('BEGIN');
     const unitRes = await client.query(
-      `SELECT id, product_id, site_id, status FROM inventory_units
+      `SELECT id, product_id, site_id, location_id, status FROM inventory_units
        WHERE id = $1 AND company_id = $2 FOR UPDATE`,
       [req.params.id, companyId]
     );
@@ -66,9 +66,9 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
       res.status(403).json({ error: 'Not authorized for unit site' });
       return;
     }
-    if (!['SEALED', 'OPEN_BOX', 'DEMO'].includes(unit.status)) {
+    if (!['AVAILABLE', 'SEALED', 'OPEN_BOX', 'DEMO'].includes(unit.status)) {
       await client.query('ROLLBACK');
-      res.status(409).json({ error: `Only SEALED, OPEN_BOX, or DEMO units can be marked FAULTY (current=${unit.status})` });
+      res.status(409).json({ error: `Only AVAILABLE, SEALED, OPEN_BOX, or DEMO units can be marked FAULTY (current=${unit.status})` });
       return;
     }
 
@@ -84,9 +84,10 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'FAULTY_MARK',
-      stockStatus: unit.status as StockStatus,
+      stockStatus: unit.status === 'AVAILABLE' ? 'SEALED' : unit.status as StockStatus,
       deltaQty: -1,
       unitId: unit.id,
       actorUserId: userId,
@@ -97,6 +98,7 @@ router.post('/:id/mark-faulty', requireAuth, requireRoles('ADMINISTRATOR', 'CENT
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'FAULTY_MARK',
       stockStatus: 'FAULTY',
@@ -139,7 +141,7 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
   try {
     await client.query('BEGIN');
     const unitRes = await client.query(
-      `SELECT id, product_id, site_id, status FROM inventory_units
+      `SELECT id, product_id, site_id, location_id, status FROM inventory_units
        WHERE id = $1 AND company_id = $2 FOR UPDATE`,
       [req.params.id, companyId]
     );
@@ -162,7 +164,7 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
     }
 
     await client.query(
-      `UPDATE inventory_units SET status = 'AT_SERVICE_CENTRE', site_id = NULL, updated_at = NOW()
+      `UPDATE inventory_units SET status = 'AT_SERVICE_CENTRE', site_id = NULL, location_id = NULL, updated_at = NOW()
        WHERE id = $1`,
       [unit.id]
     );
@@ -178,6 +180,7 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
         JSON.stringify({
           serviceCentreName: parsed.data.serviceCentreName,
           jobSheetNumber: parsed.data.jobSheetNumber,
+          locationId: unit.location_id,
         }),
         userId,
       ]
@@ -185,6 +188,7 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'SERVICE_OUT',
       stockStatus: 'FAULTY',
@@ -206,6 +210,78 @@ router.post('/:id/send-to-service-centre', requireAuth, requireRoles('ADMINISTRA
   } catch (err: any) {
     await client.query('ROLLBACK');
     res.status(err?.statusCode || 500).json({ error: err?.message || 'Service centre dispatch failed' });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/:id/return-from-service', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER', 'SERVICE_RETURNS'), async (req, res) => {
+  const parsed = z.object({
+    locationId: z.string().uuid(),
+    outcome: z.enum(['REPAIRED', 'STILL_FAULTY']),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'A destination location and service outcome are required' });
+    return;
+  }
+  const { companyId, userId } = req.auth!;
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(
+      `SELECT id, product_id, status FROM inventory_units
+       WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+      [req.params.id, companyId],
+    );
+    if (!result.rows[0]) throw Object.assign(new Error('Unit not found'), { statusCode: 404 });
+    const unit = result.rows[0];
+    if (unit.status !== 'AT_SERVICE_CENTRE') {
+      throw Object.assign(new Error('Only units at a service centre can be returned'), { statusCode: 409 });
+    }
+    const service = await client.query<{ from_site_id: string }>(
+      `SELECT from_site_id FROM unit_history
+       WHERE company_id = $1 AND unit_id = $2 AND to_status = 'AT_SERVICE_CENTRE'
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [companyId, unit.id],
+    );
+    const siteId = service.rows[0]?.from_site_id;
+    if (!siteId) throw Object.assign(new Error('Original service site not found'), { statusCode: 409 });
+    if (!assertSiteAccess(req.auth!, siteId)) {
+      throw Object.assign(new Error('Not authorized for the original site'), { statusCode: 403 });
+    }
+    const location = await client.query(
+      `SELECT id FROM locations
+       WHERE id = $1 AND company_id = $2 AND site_id = $3 AND is_active = TRUE`,
+      [parsed.data.locationId, companyId, siteId],
+    );
+    if (!location.rowCount) throw Object.assign(new Error('Invalid return location'), { statusCode: 400 });
+    const status = parsed.data.outcome === 'REPAIRED' ? 'AVAILABLE' : 'FAULTY';
+    await client.query(
+      `UPDATE inventory_units SET status = $1, site_id = $2, location_id = $3, updated_at = NOW()
+       WHERE id = $4 AND company_id = $5`,
+      [status, siteId, parsed.data.locationId, unit.id, companyId],
+    );
+    await client.query(
+      `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, to_site_id, reason, actor_user_id)
+       VALUES ($1, $2, 'AT_SERVICE_CENTRE', $3, $4, $5, $6)`,
+      [companyId, unit.id, status, siteId, `Returned from service: ${parsed.data.outcome}`, userId],
+    );
+    await appendMovement(client, {
+      companyId, siteId, locationId: parsed.data.locationId, productId: unit.product_id,
+      movementType: 'REVERSAL', stockStatus: status === 'AVAILABLE' ? 'SEALED' : 'FAULTY',
+      deltaQty: 1, unitId: unit.id, actorUserId: userId,
+      referenceType: 'SERVICE_CENTRE', referenceId: unit.id,
+      notes: `Returned from service: ${parsed.data.outcome}`,
+    });
+    await client.query('COMMIT');
+    emitUnitStatusChanged(companyId, { unitId: unit.id, previousStatus: 'AT_SERVICE_CENTRE', status, siteId });
+    res.json({ unitId: unit.id, status, siteId, locationId: parsed.data.locationId });
+  } catch (error: unknown) {
+    await client.query('ROLLBACK');
+    const status = typeof error === 'object' && error !== null && 'statusCode' in error
+      ? Number(error.statusCode) : 500;
+    if (status === 500) console.error('[Service return]', error);
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Service return failed' });
   } finally {
     client.release();
   }
@@ -261,11 +337,20 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
       res.status(403).json({ error: 'Not authorized for the original unit site' });
       return;
     }
+    const locationRes = await client.query<{ id: string }>(
+      `SELECT id FROM locations WHERE company_id = $1 AND site_id = $2
+         AND is_active = TRUE AND is_default = TRUE ORDER BY id LIMIT 1`,
+      [companyId, returnSiteId],
+    );
+    if (!locationRes.rows[0]) {
+      throw Object.assign(new Error('Original site has no active default location'), { statusCode: 409 });
+    }
+    const returnLocationId = locationRes.rows[0].id;
 
     const replacementRes = await client.query(
       `INSERT INTO inventory_units (
-         company_id, product_id, site_id, imei_primary, imei_secondary, serial_number, status
-       ) VALUES ($1, $2, $3, $4, $5, $6, 'SEALED')
+         company_id, product_id, site_id, imei_primary, imei_secondary, serial_number, status, location_id
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'SEALED', $7)
        RETURNING id`,
       [
         companyId,
@@ -274,6 +359,7 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
         parsed.data.imeiPrimary || null,
         parsed.data.imeiSecondary || null,
         parsed.data.serialNumber || null,
+        returnLocationId,
       ]
     );
     const replacementUnitId = replacementRes.rows[0].id;
@@ -311,6 +397,7 @@ router.post('/:id/brand-replacement', requireAuth, requireRoles('ADMINISTRATOR',
     await appendMovement(client, {
       companyId,
       siteId: returnSiteId,
+      locationId: returnLocationId,
       productId: original.product_id,
       movementType: 'REPLACEMENT_IN',
       stockStatus: 'SEALED',
@@ -355,8 +442,8 @@ router.get('/:id/history', requireAuth, async (req, res) => {
   const unitRes = await pgPool.query(
     `SELECT u.*, p.sku, p.brand, p.model_name, p.variant_spec, s.code AS site_code, s.name AS site_name
      FROM inventory_units u
-     JOIN products p ON p.id = u.product_id
-     LEFT JOIN sites s ON s.id = u.site_id
+     JOIN products p ON p.id = u.product_id AND p.company_id = u.company_id
+     LEFT JOIN sites s ON s.id = u.site_id AND s.company_id = u.company_id
      WHERE u.id = $1 AND u.company_id = $2`,
     [req.params.id, companyId]
   );
@@ -369,7 +456,7 @@ router.get('/:id/history', requireAuth, async (req, res) => {
   const histRes = await pgPool.query(
     `SELECT h.*, usr.full_name AS actor_name
      FROM unit_history h
-     LEFT JOIN users usr ON usr.id = h.actor_user_id
+     LEFT JOIN users usr ON usr.id = h.actor_user_id AND usr.company_id = h.company_id
      WHERE h.unit_id = $1 AND h.company_id = $2
      ORDER BY h.created_at ASC`,
     [req.params.id, companyId]
@@ -387,7 +474,7 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
   try {
     await client.query('BEGIN');
     const uRes = await client.query(
-      'SELECT id, product_id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
+      'SELECT id, product_id, site_id, location_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
       [unitId, companyId]
     );
     if (uRes.rowCount === 0) {
@@ -401,21 +488,22 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
       res.status(403).json({ error: 'Not authorized for unit site' });
       return;
     }
-    if (unit.status !== 'SEALED') {
+    if (unit.status !== 'SEALED' && unit.status !== 'AVAILABLE') {
       await client.query('ROLLBACK');
-      res.status(409).json({ error: `Only SEALED units can be marked DEMO (current=${unit.status})` });
+      res.status(409).json({ error: `Only AVAILABLE or SEALED units can be marked DEMO (current=${unit.status})` });
       return;
     }
 
     await client.query(`UPDATE inventory_units SET status = 'DEMO', updated_at = NOW() WHERE id = $1`, [unitId]);
     await client.query(
       `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, to_site_id, reason, actor_user_id)
-       VALUES ($1, $2, 'SEALED', 'DEMO', $3, $3, 'Marked as store demo unit', $4)`,
-      [companyId, unitId, unit.site_id, userId]
+       VALUES ($1, $2, $4, 'DEMO', $3, $3, 'Marked as store demo unit', $5)`,
+      [companyId, unitId, unit.site_id, unit.status, userId]
     );
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'DEMO_MARK',
       stockStatus: 'SEALED',
@@ -429,6 +517,7 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'DEMO_MARK',
       stockStatus: 'DEMO',
@@ -443,7 +532,7 @@ router.post('/:id/mark-demo', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_
     emitUnitStatusChanged(companyId, {
       unitId: unit.id,
       status: 'DEMO',
-      previousStatus: 'SEALED',
+      previousStatus: unit.status,
       siteId: unit.site_id,
     });
     res.json({ unitId, status: 'DEMO' });
@@ -470,7 +559,7 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
   try {
     await client.query('BEGIN');
     const uRes = await client.query(
-      'SELECT id, product_id, site_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
+      'SELECT id, product_id, site_id, location_id, status FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE',
       [unitId, companyId]
     );
     if (uRes.rowCount === 0) {
@@ -494,6 +583,7 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'OPEN_BOX_CONVERT',
       stockStatus: 'DEMO',
@@ -507,6 +597,7 @@ router.post('/:id/convert-open-box', requireAuth, requireRoles('ADMINISTRATOR'),
     await appendMovement(client, {
       companyId,
       siteId: unit.site_id,
+      locationId: unit.location_id,
       productId: unit.product_id,
       movementType: 'OPEN_BOX_CONVERT',
       stockStatus: 'OPEN_BOX',
@@ -555,7 +646,7 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
       try {
         await client.query('BEGIN');
         const uRes = await client.query(
-          `SELECT id, product_id, site_id, status, needs_correction
+          `SELECT id, product_id, site_id, location_id, status, needs_correction
            FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE`,
           [unitId, companyId]
         );
@@ -574,7 +665,7 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
         if (unit.status === 'DEMO') {
           throw Object.assign(new Error('Demo unit cannot be marked sold as new'), { statusCode: 422 });
         }
-        if (unit.status !== 'SEALED' && unit.status !== 'OPEN_BOX') {
+        if (unit.status !== 'AVAILABLE' && unit.status !== 'SEALED' && unit.status !== 'OPEN_BOX') {
           throw Object.assign(new Error(`Unit is not in a sellable state (status=${unit.status})`), { statusCode: 409 });
         }
         if (unit.status === 'OPEN_BOX' && saleType === 'NEW') {
@@ -602,9 +693,10 @@ router.post('/:id/sell', requireAuth, requireRoles('ADMINISTRATOR', 'STORE_MANAG
         await appendMovement(client, {
           companyId,
           siteId: unit.site_id,
+          locationId: unit.location_id,
           productId: unit.product_id,
           movementType: 'SALE',
-          stockStatus: unit.status as StockStatus,
+          stockStatus: unit.status === 'AVAILABLE' ? 'SEALED' : unit.status as StockStatus,
           deltaQty: -1,
           unitId,
           actorUserId: userId,

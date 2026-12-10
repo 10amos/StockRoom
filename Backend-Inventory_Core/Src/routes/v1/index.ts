@@ -11,6 +11,7 @@ import importRoutes from './imports.routes';
 import adminRoutes from './admin.routes';
 import ledgerRoutes from './ledger.routes';
 import siteRoutes from './sites.routes';
+import purchaseOrderRoutes from './purchase-orders.routes';
 
 const v1 = Router();
 
@@ -35,5 +36,6 @@ v1.use('/imports', importRoutes);
 v1.use('/admin', adminRoutes);
 v1.use('/ledger', ledgerRoutes);
 v1.use('/sites', siteRoutes);
+v1.use('/purchase-orders', purchaseOrderRoutes);
 
 export default v1;

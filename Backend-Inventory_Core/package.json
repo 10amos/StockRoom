@@ -7,6 +7,8 @@
     "dev": "tsx Src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:integration": "node -e \"if (!process.env.TEST_DATABASE_URL) { console.error('TEST_DATABASE_URL is required'); process.exit(1); }\" && vitest run tests/tenant-isolation.integration.test.ts",
     "verify:gates": "tsx scripts/verify-acceptance-gates.ts",
     "worker:imports": "tsx Src/workers/import.worker.ts",
     "verify:imports": "tsx scripts/verify-bullmq-import.ts",
@@ -17,6 +19,7 @@
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@prisma/cli-engine": "^0.10.4",
     "@types/bcryptjs": "^2.4.6",
     "@types/express": "^5.0.6",
@@ -24,10 +27,13 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
     "prisma": "^8.0.0-rc.36",
+    "supertest": "^7.3.2",
     "ts-node": "^10.9.2",
     "tsx": "^4.23.15",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@prisma/client": "^7.10.1",

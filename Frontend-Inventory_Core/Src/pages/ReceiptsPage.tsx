@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import LedgerReceiptForm from '../components/LedgerReceiptForm'
@@ -420,6 +421,12 @@ export default function ReceiptsPage() {
           </span>
         </span>
       </header>
+
+      {selectedPo && (
+        <Link className="rc-btn-secondary" to={`/receipts/purchase-orders/${selectedPo.id}`}>
+          Open multi-line PO receiving
+        </Link>
+      )}
 
       <LedgerReceiptForm />
 

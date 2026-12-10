@@ -252,7 +252,7 @@ async function countSellableUnits(
     `SELECT COUNT(*)::text AS count
      FROM inventory_units
      WHERE company_id = $1 AND product_id = $2 AND site_id = $3
-       AND status IN ('SEALED', 'OPEN_BOX') AND needs_correction = FALSE`,
+       AND status IN ('AVAILABLE', 'SEALED', 'OPEN_BOX') AND needs_correction = FALSE`,
     [companyId, productId, siteId],
   );
   return Number(result.rows[0].count);

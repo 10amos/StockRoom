@@ -36,7 +36,7 @@ Node-based Prisma ORM projects expect Node.js 24 LTS or newer.
 
 ## Legacy spreadsheet imports
 
-Apply migrations `001` through `007` in order, configure `REDIS_URL` (or
+Apply migrations `001` through `011` in order, configure `REDIS_URL` (or
 `REDIS_HOST`/`REDIS_PORT`), and run the API with a separate import worker:
 
 - `npm run worker:imports` — process jobs from `stockroom-legacy-imports`
@@ -49,3 +49,97 @@ The verification script needs a running API and a test administrator. Set
 `IMPORT_TEST_SITE_CODE`, then set `ALLOW_IMPORT_TEST_DATA=1` to acknowledge that
 the test appends permanent rows to the stock audit ledgers. Use a dedicated test
 company; ledger rows are intentionally append-only.
+
+## Purchase order receiving
+
+Open a selected order from the Receipts page using **Open multi-line PO
+receiving**. The receiving page loads `GET /api/v1/purchase-orders/:id`,
+selects an active receiving location, and supports partial multi-line receipts.
+For serialized lines, paste one identifier per line (or comma-separated); use
+the selected default type or prefix an entry with `IMEI:` or `SN:`. Invalid or
+duplicate entries are flagged before submission. If a submission's outcome is
+uncertain, refresh and verify the order before trying again.
+
+`POST /api/v1/purchase-orders/:id/receive` records a delivery transactionally.
+Serialized PO lines take one `units` entry per received unit; non-serialized
+lines take a positive `quantity`. `locationId` is optional and defaults to the
+site's active default location.
+
+```json
+{
+  "notes": "Delivery note 5814",
+  "lines": [
+    {
+      "poLineId": "00000000-0000-0000-0000-000000000001",
+      "units": [{ "imeiPrimary": "490154203237518" }]
+    }
+  ]
+}
+```
+
+Receipts exceeding an ordered line quantity or reusing an existing serial/IMEI
+are rejected with `400`. Each delivery is recorded in `purchase_receipts` and
+`purchase_receipt_lines`; units begin in the `AVAILABLE` state, while stock
+movement ledger entries remain in the existing `SEALED` stock bucket.
+
+## Location stock counts
+
+Create a draft with `POST /api/v1/counts`, including `siteId`, `locationId`,
+`scopeLabel`, and product lines. For serialized products, `countedQty` must
+match the number of unique `countedIdentifiers` in each line. Submit a saved
+draft with `POST /api/v1/counts/:id/submit`.
+
+Submission snapshots the ledger-derived quantity and serialized units at that
+location. Zero variance completes the count as `APPROVED`; any discrepancy
+becomes `PENDING_APPROVAL` without changing stock. Authorized approvers can use
+`POST /api/v1/counts/:id/approve` to append reconciliation movements, or
+`POST /api/v1/counts/:id/reject` with a reason. Approval marks missing units
+`MISSING`, registers previously unknown scans as `AVAILABLE`, and relocates
+known units found at another location. Count approval is rejected if the
+counted stock changed after submission.
+
+`GET /api/v1/counts?status=PENDING_APPROVAL` lists the caller's company counts
+(site-scoped for non-central roles). `GET /api/v1/counts/:id` returns each line's
+expected vs counted quantity, variance, missing/unexpected serials and, while
+pending, a preview of the unit-state and ledger adjustments approval will apply.
+Other companies' counts return `404`.
+
+## Unit lifecycle and tenant isolation
+
+Phones, laptops, and TVs must be serialized. Serial and IMEI identifiers are
+case-insensitively unique across all identifier fields within a company.
+Migration `010` refuses to apply if existing data violates these rules; resolve
+conflicting identifiers and non-serialized device products before deploying.
+Existing `SEALED` and `AT_SERVICE_CENTRE` states correspond to new/available
+and in-service respectively. Demo units cannot be sold or allocated as new;
+they require explicit open-box conversion for an open-box sale.
+
+`POST /api/v1/units/:id/send-to-service-centre` accepts only faulty units.
+Return a unit with `POST /api/v1/units/:id/return-from-service`, specifying an
+active `locationId` at its original site and `outcome` (`REPAIRED` or
+`STILL_FAULTY`). Repairs return to `AVAILABLE`; unresolved units stay `FAULTY`.
+Serialized movements must use the dedicated lifecycle, receipt, transfer, or
+count endpoints, not the generic ledger write endpoint.
+
+## Stock transfers
+
+Quantity lines in `POST /api/v1/transfers` accept `sourceLocationId` for an
+active location at the origin site. An omitted or null value explicitly selects
+legacy stock without a location; it never selects stock from a named location.
+Serialized lines use the unit's recorded location instead. Dispatch debits that
+location, and receiving credits the destination's active default location.
+Both steps append to the movement and legacy ledgers transactionally. An
+inconsistent or insufficient legacy source balance must be reconciled before
+dispatch. Reconciliation excludes in-transit stock from on-site balances.
+This change does not backfill serialized transfers dispatched before migration
+`011`; reconcile their legacy ledger balances separately.
+
+Run `npm test` for local checks, including Supertest isolation checks against
+an in-memory PGlite PostgreSQL engine with the migrations applied (except the
+seed migration and the `pgcrypto` extension declaration). The external
+PostgreSQL integration suite is skipped unless `TEST_DATABASE_URL` is set.
+To run it, apply migrations `001`–`011` to a
+dedicated database whose name ends in `_test`, set `TEST_DATABASE_URL` and
+`ALLOW_TEST_LEDGER_WRITES=1`, and run `npm run test:integration`. It writes
+permanent test fixtures and append-only ledger rows; never use production or a
+shared database. Vitest requires Node.js 22.12 or newer within the Node 22 line.

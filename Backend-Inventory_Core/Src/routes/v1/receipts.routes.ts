@@ -49,7 +49,7 @@ router.get('/purchase-orders', requireAuth, requireRoles('ADMINISTRATOR', 'CENTR
      LEFT JOIN po_lines pol ON pol.po_id = po.id
      LEFT JOIN products p ON p.id = pol.product_id
      WHERE po.company_id = $1
-       AND po.status IN ('OPEN', 'PARTIAL')
+       AND po.status IN ('OPEN', 'PARTIAL', 'PARTIALLY_RECEIVED')
        AND ($3::boolean OR po.site_id = ANY($2::uuid[]))
      GROUP BY po.id, s.id
      ORDER BY po.created_at DESC, po.po_number`,
@@ -113,6 +113,22 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
       res.status(400).json({ error: 'Serialized receipt requires exact unit serial/IMEI entries matching quantity' });
       return;
     }
+    if (!line.is_serialized && units.length > 0) {
+      await client.query('ROLLBACK');
+      res.status(400).json({ error: 'Quantity-tracked products cannot include serialized units' });
+      return;
+    }
+    const locationResult = await client.query<{ id: string }>(
+      `SELECT id FROM locations WHERE company_id = $1 AND site_id = $2
+       AND is_active = TRUE AND is_default = TRUE ORDER BY id LIMIT 1`,
+      [companyId, line.site_id],
+    );
+    if (!locationResult.rows[0]) {
+      await client.query('ROLLBACK');
+      res.status(409).json({ error: 'Site has no active default location' });
+      return;
+    }
+    const locationId = locationResult.rows[0].id;
 
     // Current running balance at site
     const balRes = await client.query(
@@ -145,8 +161,8 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
       const insUnit = await client.query(
         `INSERT INTO inventory_units (
            company_id, product_id, site_id, imei_primary, imei_secondary, serial_number,
-           status, needs_correction, correction_reason, original_purchase_date
-         ) VALUES ($1, $2, $3, $4, $5, $6, 'SEALED', $7, $8, CURRENT_DATE)
+           status, needs_correction, correction_reason, original_purchase_date, location_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, 'SEALED', $7, $8, CURRENT_DATE, $9)
          RETURNING id, imei_primary, imei_secondary, serial_number, status, needs_correction`,
         [
           companyId,
@@ -157,6 +173,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
           u.serialNumber || null,
           needsCorrection,
           correctionReason,
+          locationId,
         ]
       );
       const created = insUnit.rows[0];
@@ -174,6 +191,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
       await appendMovement(client, {
         companyId,
         siteId: line.site_id,
+        locationId,
         productId,
         movementType: 'RECEIPT',
         stockStatus: 'SEALED',

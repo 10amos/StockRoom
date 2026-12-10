@@ -159,10 +159,10 @@ router.post('/products', async (req, res) => {
   try {
     const { rows } = await pgPool.query(
       `INSERT INTO products (
-         company_id, sku, brand, category, model_name, variant_spec,
+         company_id, sku, item_code, brand, category, model_name, variant_spec,
          hsn_code, mrp, is_serialized, is_discontinued
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING ${PRODUCT_SELECT}`,
       [
         companyId,
@@ -182,6 +182,10 @@ router.post('/products', async (req, res) => {
   } catch (err: unknown) {
     if (getPgErrorCode(err) === '23505') {
       res.status(409).json({ error: `SKU "${sku}" already exists for this company` });
+      return;
+    }
+    if (getPgErrorCode(err) === '23514') {
+      res.status(400).json({ error: 'Phones, laptops, and TVs must be serialized' });
       return;
     }
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create product' });
@@ -248,6 +252,10 @@ router.patch('/products/:id', async (req, res) => {
   } catch (err: unknown) {
     if (getPgErrorCode(err) === '23505') {
       res.status(409).json({ error: `SKU "${data.sku}" already exists for this company` });
+      return;
+    }
+    if (getPgErrorCode(err) === '23514') {
+      res.status(400).json({ error: 'Phones, laptops, and TVs must be serialized' });
       return;
     }
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update product' });
