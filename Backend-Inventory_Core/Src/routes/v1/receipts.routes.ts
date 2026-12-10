@@ -39,7 +39,8 @@ router.get('/purchase-orders', requireAuth, requireRoles('ADMINISTRATOR', 'CENTR
                   'category', p.category,
                   'isSerialized', p.is_serialized,
                   'orderedQty', pol.ordered_qty,
-                  'receivedQty', pol.received_qty
+                  'receivedQty', pol.received_qty,
+                  'remainingQty', pol.ordered_qty - pol.received_qty
                 ) ORDER BY p.brand, p.model_name
               ) FILTER (WHERE pol.id IS NOT NULL),
               '[]'::json
@@ -215,6 +216,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
     }
 
     const newReceived = line.received_qty + quantity;
+    const remainingQty = line.ordered_qty - newReceived;
     await client.query('UPDATE po_lines SET received_qty = $1 WHERE id = $2', [newReceived, line.line_id]);
     await client.query(
       `UPDATE purchase_orders SET status = CASE WHEN $1 = $2 THEN 'CLOSED' ELSE 'PARTIAL' END WHERE id = $3`,
@@ -244,12 +246,15 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE'), as
     }
 
     res.status(201).json({
+      message: 'Receipt saved successfully',
       poId,
       receivedQty: quantity,
       totalReceivedQty: newReceived,
+      orderedQty: line.ordered_qty,
+      remainingQty: remainingQty,
       units: createdUnits,
       reconciliation,
-    });
+   });
   } catch (err: any) {
     await client.query('ROLLBACK');
     if (err?.code === '23505') {
