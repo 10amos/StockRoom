@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
+import { useStockChanges } from '../realtime/useStockChanges'
 import UnitHistoryDrawer from '../components/UnitHistoryDrawer'
 import {
   UNIT_STATUS_LABELS,
@@ -203,7 +204,7 @@ export default function ExceptionsPage() {
     notify('Unit status changed', `Status: ${payload.status}`)
   })
 
-  useRealtimeEvent('stock:updated', (payload) => {
+  useStockChanges((payload) => {
     void loadServiceUnits()
     notify(
       'Stock updated',

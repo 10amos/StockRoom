@@ -165,11 +165,32 @@ export function emitStockUpdated(
   payload: Omit<StockUpdatedPayload, 'companyId' | 'timestamp'>,
 ): void {
   if (!io) return;
-  io.to(companyRoom(companyId)).emit('stock:updated', {
+  io.to(companyRoom(companyId)).emit('stock:invalidated', {
     ...payload,
     companyId,
     timestamp: new Date().toISOString(),
   } satisfies StockUpdatedPayload);
+}
+
+export interface CommittedStockUpdate {
+  companyId: string;
+  siteId: string;
+  locationId: string | null;
+  itemId: string;
+  productId: string;
+  stockStatus: string;
+  stock: number;
+  lastMovementId: string;
+  updatedAt: string;
+  revision: string;
+}
+
+export function emitCommittedStockUpdate(payload: CommittedStockUpdate): void {
+  io?.to(companySiteRoom(payload.companyId, payload.siteId)).emit('stock:updated', payload);
+}
+
+export function emitStockResync(): void {
+  io?.emit('stock:resync');
 }
 
 export function emitUnitStatusChanged(
