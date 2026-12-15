@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
+import { useStockChanges } from '../realtime/useStockChanges'
 import './TransfersPage.css'
 
 type TransferTab = 'dispatch' | 'incoming' | 'all'
@@ -391,7 +392,7 @@ export default function TransfersPage() {
     )
   })
 
-  useRealtimeEvent('stock:updated', (payload) => {
+  useStockChanges((payload) => {
     if (fromSiteId) {
       void loadAvailableUnits(fromSiteId)
     }

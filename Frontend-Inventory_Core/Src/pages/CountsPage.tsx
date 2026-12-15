@@ -6,6 +6,7 @@ import CountApprovalQueue from '../components/CountApprovalQueue'
 import CountReviewPanel from '../components/CountReviewPanel'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
 import { isApproverRole, parseSerials } from './stockCount'
+import { useStockChanges } from '../realtime/useStockChanges'
 import './CountsPage.css'
 
 const ADJUSTMENT_REASONS = [
@@ -195,7 +196,7 @@ export default function CountsPage() {
     )
   })
 
-  useRealtimeEvent('stock:updated', (payload) => {
+  useStockChanges((payload) => {
     void Promise.all([
       apiRequest<{ items: SiteOption[] }>('/counts/sites'),
       apiRequest<{ items: ProductOption[] }>('/products'),
