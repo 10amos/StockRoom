@@ -49,3 +49,25 @@ The verification script needs a running API and a test administrator. Set
 `IMPORT_TEST_SITE_CODE`, then set `ALLOW_IMPORT_TEST_DATA=1` to acknowledge that
 the test appends permanent rows to the stock audit ledgers. Use a dedicated test
 company; ledger rows are intentionally append-only.
+
+## Live stock and concurrency
+
+Apply migrations through `008_stock_update_sequence.sql` before starting the API.
+Stock is the sum of immutable movements for a variant, site, location and status,
+not a column on a single item. The movement service locks the variant and publishes
+a PostgreSQL notification inside the transaction. PostgreSQL delivers it only on
+commit, including for movements made by a separate import worker. Each API instance
+listens and emits `stock:updated` to the authorized site room. The event includes
+`itemId` (variant ID), `stock`, `lastMovementId`, `updatedAt`, bucket identifiers,
+and a decimal-string `revision` used to discard out-of-order events. The client
+reloads stock on reconnect and ignores superseded requests. The existing summary
+notifications use `stock:invalidated`.
+
+The service relies on PostgreSQL's default READ COMMITTED transaction isolation;
+all stock movement writers must use `appendMovement` and its variant lock.
+Notifications are not durable; a reconnect triggers a fresh read rather than replay.
+
+For the 50-parallel-movement integration test, use a **dedicated disposable**
+PostgreSQL database with all migrations applied and set `TEST_DATABASE_URL`, then
+run `npx vitest run tests/stock-concurrency.test.ts`. The test commits audit rows
+which cannot be deleted normally. Without `TEST_DATABASE_URL` it is skipped.

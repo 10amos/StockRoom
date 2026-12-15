@@ -334,8 +334,28 @@ async function appendMovementWithClient(
     ],
   );
 
+  const movement = insRes.rows[0];
+  await client.query(
+    `SELECT pg_notify('stock_updates', json_build_object(
+       'companyId', $1::text,
+       'siteId', $2::text,
+       'locationId', $3::text,
+       'itemId', $4::text,
+       'productId', $5::text,
+       'stockStatus', $6::text,
+       'stock', $7::integer,
+       'lastMovementId', $8::text,
+       'updatedAt', clock_timestamp(),
+       'revision', nextval('stock_update_revision_seq')::text
+     )::text)`,
+    [
+      companyId, siteId, locationId, resolved.itemVariantId, resolved.productId,
+      stockStatus, nextOnHand, movement.id,
+    ],
+  );
+
   return {
-    movement: insRes.rows[0],
+    movement,
     derivedStockOnHand: nextOnHand,
   };
 }

@@ -10,7 +10,8 @@
     "verify:gates": "tsx scripts/verify-acceptance-gates.ts",
     "worker:imports": "tsx Src/workers/import.worker.ts",
     "verify:imports": "tsx scripts/verify-bullmq-import.ts",
-    "contract:emit": "prisma contract emit"
+    "contract:emit": "prisma contract emit",
+    "test": "vitest run"
   },
   "keywords": [],
   "author": "",
@@ -27,7 +28,8 @@
     "prisma": "^8.0.0-rc.36",
     "ts-node": "^10.9.2",
     "tsx": "^4.23.15",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@prisma/client": "^7.10.1",

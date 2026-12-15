@@ -3,12 +3,14 @@ import http from 'http';
 import express from 'express';
 import v1Router from './routes/v1';
 import { initSocketServer } from './realtime/socket';
+import { startStockListener } from './realtime/stock-listener';
 import { pgPool, redis } from './config/db';
 
 const app = express();
 const server = http.createServer(app);
 const PORT = Number(process.env.PORT) || 4000;
 let closeEmbeddedImportWorker: (() => Promise<void>) | null = null;
+let closeStockListener: (() => Promise<void>) | null = null;
 
 app.use(cors());
 app.use(express.json());
@@ -41,7 +43,12 @@ initSocketServer(server);
 
 async function startServer(): Promise<void> {
   await pgPool.query('SELECT 1');
+  const sequence = await pgPool.query<{ present: boolean }>(
+    `SELECT to_regclass('stock_update_revision_seq') IS NOT NULL AS present`,
+  );
+  if (!sequence.rows[0].present) throw new Error('Apply migration 008_stock_update_sequence.sql');
   await redis.ping();
+  closeStockListener = await startStockListener();
 
   if (process.env.RUN_IMPORT_WORKER_IN_API === 'true') {
     const { importWorker } = await import('./workers/import.worker');
@@ -64,6 +71,13 @@ async function handleStartupFailure(error: unknown): Promise<void> {
       console.error('[API] Failed to close the embedded import worker', closeError);
     }
   }
+  if (closeStockListener) {
+    try {
+      await closeStockListener();
+    } catch (closeError) {
+      console.error('[API] Failed to close the stock listener', closeError);
+    }
+  }
   redis.disconnect();
   try {
     await pgPool.end();
@@ -83,6 +97,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     await Promise.all([
       serverClosed,
       closeEmbeddedImportWorker?.() ?? Promise.resolve(),
+      closeStockListener?.() ?? Promise.resolve(),
     ]);
   } finally {
     redis.disconnect();

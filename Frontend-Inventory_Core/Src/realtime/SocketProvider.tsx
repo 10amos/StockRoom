@@ -11,18 +11,34 @@ import type { ReactNode } from 'react'
 import { io } from 'socket.io-client'
 import type { Socket } from 'socket.io-client'
 import { useAuth } from '../auth/useAuth'
+import { acceptStockRevision } from './stockRevision'
 
 export type SocketConnectionStatus = 'live' | 'reconnecting' | 'disconnected'
 
 export type RealtimeEventName =
   | 'stock:updated'
+  | 'stock:invalidated'
+  | 'stock:resync'
   | 'unit:status_changed'
   | 'transfer:updated'
   | 'count:escalated'
 
 export interface StockUpdatedEvent {
   companyId: string
-  source: 'receipt' | 'transfer_dispatch' | 'transfer_receive' | 'count_approve' | 'legacy_import'
+  siteId: string
+  locationId: string | null
+  itemId: string
+  productId: string
+  stockStatus: string
+  stock: number
+  lastMovementId: string
+  updatedAt: string
+  revision: string
+}
+
+export interface StockInvalidatedEvent {
+  companyId: string
+  source: 'receipt' | 'ledger_movement' | 'transfer_dispatch' | 'transfer_receive' | 'count_approve' | 'legacy_import' | 'reconnect'
   productId?: string
   siteId?: string
   quantityDelta?: number
@@ -68,6 +84,8 @@ export interface CountEscalatedEvent {
 
 export interface RealtimeEventMap {
   'stock:updated': StockUpdatedEvent
+  'stock:invalidated': StockInvalidatedEvent
+  'stock:resync': undefined
   'unit:status_changed': UnitStatusChangedEvent
   'transfer:updated': TransferUpdatedEvent
   'count:escalated': CountEscalatedEvent
@@ -164,8 +182,12 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       reconnectionDelayMax: 8000,
     })
     socketRef.current = socket
+    const revisions = new Map<string, bigint>()
 
     const dispatch = (event: RealtimeEventName) => (payload: unknown) => {
+      if (event === 'stock:updated') {
+        if (!acceptStockRevision(revisions, payload as StockUpdatedEvent)) return
+      }
       const set = listenersRef.current.get(event)
       if (!set) return
       for (const fn of set) {
@@ -175,6 +197,8 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
     const events: RealtimeEventName[] = [
       'stock:updated',
+      'stock:invalidated',
+      'stock:resync',
       'unit:status_changed',
       'transfer:updated',
       'count:escalated',
@@ -185,19 +209,20 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       return { event, handler }
     })
 
-    socket.on('connect', () => {
+    const onConnect = () => {
       setStatus('live')
-    })
+      dispatch('stock:resync')(undefined)
+    }
 
-    socket.on('disconnect', () => {
+    const onDisconnect = () => {
       setStatus('reconnecting')
-    })
+    }
 
-    socket.io.on('reconnect_attempt', () => {
+    const onReconnectAttempt = () => {
       setStatus('reconnecting')
-    })
+    }
 
-    socket.on('connect_error', (err) => {
+    const onConnectError = (err: Error) => {
       if (AUTH_FAILURE_MESSAGES.some((msg) => err.message.includes(msg))) {
         socket.disconnect()
         setStatus('disconnected')
@@ -205,12 +230,21 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         return
       }
       setStatus('reconnecting')
-    })
+    }
+
+    socket.on('connect', onConnect)
+    socket.on('disconnect', onDisconnect)
+    socket.on('connect_error', onConnectError)
+    socket.io.on('reconnect_attempt', onReconnectAttempt)
 
     return () => {
       for (const { event, handler } of handlers) {
         socket.off(event, handler)
       }
+      socket.off('connect', onConnect)
+      socket.off('disconnect', onDisconnect)
+      socket.off('connect_error', onConnectError)
+      socket.io.off('reconnect_attempt', onReconnectAttempt)
       socket.disconnect()
       if (socketRef.current === socket) {
         socketRef.current = null

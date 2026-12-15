@@ -4,6 +4,7 @@ import { apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import type { UserRole } from '../auth/permissions'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
+import { useStockChanges } from '../realtime/useStockChanges'
 import UnitHistoryDrawer from '../components/UnitHistoryDrawer'
 import MovementHistoryTable from '../components/MovementHistoryTable'
 import { useSite } from '../sites/useSite'
@@ -122,6 +123,8 @@ export default function LookupPage() {
   const billInputRef = useRef<HTMLInputElement | null>(null)
   const reasonInputRef = useRef<HTMLInputElement | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+  const searchRequestRef = useRef(0)
+  const stockRequestRef = useRef(0)
 
   const [query, setQuery] = useState('')
   const [lastSearchQuery, setLastSearchQuery] = useState('')
@@ -190,6 +193,7 @@ export default function LookupPage() {
     productId: string,
     productHint?: ProductItem | MatchedUnit,
   ) => {
+    const requestId = ++stockRequestRef.current
     setSelectedProductId(productId)
     setIsLoadingStock(true)
     setStockError('')
@@ -215,6 +219,7 @@ export default function LookupPage() {
       }> }>(
         `/ledger/stock-on-hand?${query.toString()}`,
       )
+      if (requestId !== stockRequestRef.current) return
       const groups = new Map<string, StockBreakdownResponse['sites'][number]>()
       let inTransit = 0
       for (const row of result.items) {
@@ -270,12 +275,13 @@ export default function LookupPage() {
         inTransit,
       })
     } catch (err) {
+      if (requestId !== stockRequestRef.current) return
       setStockData(null)
       setStockError(
         err instanceof Error ? err.message : 'Unable to load site stock.',
       )
     } finally {
-      setIsLoadingStock(false)
+      if (requestId === stockRequestRef.current) setIsLoadingStock(false)
     }
   }, [selectedSiteId])
 
@@ -284,6 +290,7 @@ export default function LookupPage() {
       rawSearch: string,
       options: { reselectScanner?: boolean; preserveProduct?: boolean } = {},
     ) => {
+      const requestId = ++searchRequestRef.current
       const trimmed = rawSearch.trim()
       const { reselectScanner = false, preserveProduct = false } = options
 
@@ -296,6 +303,7 @@ export default function LookupPage() {
         if (selectedSiteId) searchParams.set('siteId', selectedSiteId)
         const path = `/products?${searchParams.toString()}`
         const result = await apiRequest<ProductSearchResponse>(path)
+        if (requestId !== searchRequestRef.current) return
         const nextItems = result.items ?? []
         const nextUnits = result.matchedUnits ?? []
 
@@ -317,21 +325,24 @@ export default function LookupPage() {
           nextUnits[0]?.product_id ?? nextItems[0]?.id ?? null
         const candidateProduct = nextUnits[0] ?? nextItems[0]
 
-        if (!preserveProduct && candidateProductId) {
+        if ((!preserveProduct || !selectedProductId) && candidateProductId) {
           void loadStock(candidateProductId, candidateProduct)
         } else if (preserveProduct && selectedProductId) {
           void loadStock(selectedProductId)
         } else if (!candidateProductId) {
+          ++stockRequestRef.current
+          setIsLoadingStock(false)
           setSelectedProductId(null)
           setStockData(null)
         }
       } catch (err) {
+        if (requestId !== searchRequestRef.current) return
         setSearchError(
           err instanceof Error ? err.message : 'Product and unit search failed.',
         )
       } finally {
-        setIsSearching(false)
-        if (reselectScanner) {
+        if (requestId === searchRequestRef.current) setIsSearching(false)
+        if (requestId === searchRequestRef.current && reselectScanner) {
           focusAndSelectScanner()
         }
       }
@@ -343,11 +354,12 @@ export default function LookupPage() {
     focusAndSelectScanner()
 
     let cancelled = false
+    const requestId = ++searchRequestRef.current
     const searchParams = new URLSearchParams()
     if (selectedSiteId) searchParams.set('siteId', selectedSiteId)
     apiRequest<ProductSearchResponse>(`/products?${searchParams.toString()}`)
       .then((result) => {
-        if (cancelled) return
+        if (cancelled || requestId !== searchRequestRef.current) return
         const nextItems = result.items ?? []
         setProducts(nextItems)
         if (nextItems[0]?.id) {
@@ -355,7 +367,7 @@ export default function LookupPage() {
         }
       })
       .catch((err) => {
-        if (cancelled) return
+        if (cancelled || requestId !== searchRequestRef.current) return
         setSearchError(
           err instanceof Error ? err.message : 'Product lookup failed.',
         )
@@ -445,7 +457,9 @@ export default function LookupPage() {
     }
   }, [selectedUnit?.unit_id, historyRefreshKey])
 
-  useRealtimeEvent('stock:updated', (payload) => {
+  useStockChanges((payload) => {
+    ++stockRequestRef.current
+    setIsLoadingStock(false)
     void runSearch(lastSearchQuery, {
       reselectScanner: false,
       preserveProduct: true,

@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, apiRequest } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { useRealtime, useRealtimeEvent } from '../realtime/SocketProvider'
+import { useStockChanges } from '../realtime/useStockChanges'
 import './CountsPage.css'
 
 const ADJUSTMENT_REASONS = [
@@ -172,7 +173,7 @@ export default function CountsPage() {
     )
   })
 
-  useRealtimeEvent('stock:updated', (payload) => {
+  useStockChanges((payload) => {
     void Promise.all([
       apiRequest<{ items: SiteOption[] }>('/counts/sites'),
       apiRequest<{ items: ProductOption[] }>('/products'),
