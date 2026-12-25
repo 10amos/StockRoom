@@ -36,7 +36,7 @@ Node-based Prisma ORM projects expect Node.js 24 LTS or newer.
 
 ## Legacy spreadsheet imports
 
-Apply migrations `001` through `006` in order, configure `REDIS_URL` (or
+Apply migrations `001` through `007` in order, configure `REDIS_URL` (or
 `REDIS_HOST`/`REDIS_PORT`), and run the API with a separate import worker:
 
 - `npm run worker:imports` — process jobs from `stockroom-legacy-imports`
