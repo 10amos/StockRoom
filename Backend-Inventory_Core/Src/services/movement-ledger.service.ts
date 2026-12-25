@@ -1,5 +1,10 @@
 import { Pool, type PoolClient } from 'pg';
 import { pgPool } from '../config/db';
+import {
+  assertSingleLocationState,
+  assertStandardAllocatableStatus,
+  UnitStatus,
+} from './unit-lifecycle.service';
 
 export type DbExecutor = Pool | PoolClient;
 
@@ -266,12 +271,62 @@ async function appendMovementWithClient(
   );
 
   if (unitId) {
-    const unitRes = await client.query(
-      `SELECT id FROM inventory_units WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+    const unitRes = await client.query<{
+      id: string;
+      product_id: string;
+      site_id: string | null;
+      status: UnitStatus;
+      needs_correction: boolean;
+    }>(
+      `SELECT id, product_id, site_id, status, needs_correction
+       FROM inventory_units
+       WHERE id = $1 AND company_id = $2
+       FOR UPDATE`,
       [unitId, companyId],
     );
     if (unitRes.rowCount === 0) {
       throw httpError('Inventory unit not found in company scope', 404);
+    }
+    const unit = unitRes.rows[0];
+    if (unit.product_id !== resolved.productId) {
+      throw httpError('Inventory unit does not belong to the specified product', 400);
+    }
+    assertSingleLocationState(unit.status, unit.site_id);
+
+    if (movementType === 'SALE' || movementType === 'TRANSFER_OUT') {
+      if (unit.needs_correction) {
+        throw httpError('Unit is quarantined for IMEI/serial correction', 422);
+      }
+      // Note: unit.status may already be updated to IN_TRANSIT/SOLD earlier in the same transaction
+      // (e.g., transfers.routes.ts / units.routes.ts), so only guard when unit is still on-site or DEMO/FAULTY.
+      if (unit.status === 'DEMO') {
+        assertStandardAllocatableStatus(unit.status, movementType === 'SALE' ? 'standard new-stock sale' : 'standard stock allocation');
+      }
+      if (
+        (movementType === 'SALE' && unit.status !== 'SOLD' && unit.status !== 'SEALED' && unit.status !== 'OPEN_BOX') ||
+        (movementType === 'TRANSFER_OUT' && unit.status !== 'IN_TRANSIT' && unit.status !== 'SEALED' && unit.status !== 'OPEN_BOX')
+      ) {
+        assertStandardAllocatableStatus(unit.status, movementType === 'SALE' ? 'standard new-stock sale' : 'standard stock allocation');
+      }
+      if ((unit.status === 'SEALED' || unit.status === 'OPEN_BOX') && unit.site_id !== siteId) {
+        throw httpError('Inventory unit is not located at the specified site', 409);
+      }
+    }
+  } else if (
+    movementType === 'RECEIPT' ||
+    movementType === 'SALE' ||
+    movementType === 'TRANSFER_OUT' ||
+    movementType === 'TRANSFER_IN'
+  ) {
+    const prodSerializedRes = await client.query<{ is_serialized: boolean }>(
+      `SELECT is_serialized FROM products WHERE id = $1 AND company_id = $2`,
+      [resolved.productId, companyId],
+    );
+    if (prodSerializedRes.rows[0]?.is_serialized) {
+      throw httpError(
+        `Serialized products require a specific unitId for ${movementType} movements`,
+        400,
+      );
     }
   }
 

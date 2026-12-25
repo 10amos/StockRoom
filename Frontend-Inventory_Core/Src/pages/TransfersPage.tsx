@@ -69,7 +69,7 @@ interface TransferDetails {
   transfer: {
     id: string
     transferNo: string
-    status: 'IN_TRANSIT' | 'RECEIVED' | 'PARTIAL_DISCREPANCY'
+    status: 'DRAFT' | 'DISPATCHED' | 'IN_TRANSIT' | 'RECEIVED' | 'PARTIAL_DISCREPANCY'
     vehicleRef: string | null
     fromSiteId: string
     fromSiteCode: string
@@ -88,7 +88,7 @@ interface TrackedTransfer {
   route: string
   courier: string
   count: number
-  status: 'IN_TRANSIT' | 'RECEIVED' | 'PARTIAL_DISCREPANCY'
+  status: 'DRAFT' | 'DISPATCHED' | 'IN_TRANSIT' | 'RECEIVED' | 'PARTIAL_DISCREPANCY'
   time: string
 }
 
@@ -503,7 +503,7 @@ export default function TransfersPage() {
     showToast('Removed item from dispatch queue')
   }
 
-  async function handleDispatchSubmit() {
+  async function handleDispatchSubmit(mode: 'DRAFT' | 'IMMEDIATE' = 'IMMEDIATE') {
     setDispatchError('')
     if (!fromSite || !toSite || fromSite.id === toSite.id) {
       setDispatchError('Select distinct From Site and To Site locations.')
@@ -527,6 +527,7 @@ export default function TransfersPage() {
           transferNo: effectiveTransferNo,
           fromSiteId,
           toSiteId,
+          mode,
           ...(vehicleRef.trim() ? { vehicleRef: vehicleRef.trim() } : {}),
           items: queuedItems.map((item) => ({
             productId: item.productId,
@@ -562,23 +563,29 @@ export default function TransfersPage() {
           route: `${fromSite.code} → ${toSite.code}`,
           courier: vehicleRef.trim() || 'Direct Dispatch',
           count: totalCount,
-          status: 'IN_TRANSIT',
+          status: mode === 'DRAFT' ? 'DRAFT' : 'IN_TRANSIT',
           time: 'Just now',
         },
         ...prev,
       ])
 
-      const dispatchedUnitIds = new Set(
-        queuedItems.map((q) => q.unitId).filter(Boolean),
-      )
-      setAvailableUnits((current) =>
-        current.filter((unit) => !dispatchedUnitIds.has(unit.unitId)),
-      )
+      if (mode === 'IMMEDIATE') {
+        const dispatchedUnitIds = new Set(
+          queuedItems.map((q) => q.unitId).filter(Boolean),
+        )
+        setAvailableUnits((current) =>
+          current.filter((unit) => !dispatchedUnitIds.has(unit.unitId)),
+        )
+      }
 
       setQueuedItems([])
       setTransferNo('')
       setVehicleRef('')
-      showToast(`Dispatched ${finalNo} (${totalCount} units)`)
+      showToast(
+        mode === 'DRAFT'
+          ? `Saved draft ${finalNo} (${totalCount} units)`
+          : `Dispatched ${finalNo} (${totalCount} units)`,
+      )
     } catch (error) {
       setDispatchError(formatTransferError(error, 'dispatch'))
     } finally {
@@ -1034,6 +1041,15 @@ export default function TransfersPage() {
                   {totalQueuedUnits === 1 ? 'unit' : 'units'}
                 </strong>
               </div>
+
+              <button
+                className="tr-btn-secondary"
+                disabled={isDispatching || queuedItems.length === 0}
+                onClick={() => void handleDispatchSubmit('DRAFT')}
+                type="button"
+              >
+                {isDispatching ? 'Saving…' : 'Save Transfer Draft'}
+              </button>
 
               <button
                 className="tr-btn-primary"

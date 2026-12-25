@@ -1,48 +1,45 @@
 import 'dotenv/config';
 import http from 'http';
-import express from 'express';
-import v1Router from './routes/v1';
+import { createApp } from './app';
 import { initSocketServer } from './realtime/socket';
 import { startStockListener } from './realtime/stock-listener';
 import { pgPool, redis } from './config/db';
 
-const app = express();
+const app = createApp();
 const server = http.createServer(app);
 const PORT = Number(process.env.PORT) || 4000;
 let closeEmbeddedImportWorker: (() => Promise<void>) | null = null;
 let closeStockListener: (() => Promise<void>) | null = null;
 
-app.use(cors());
-app.use(express.json());
-
-app.get('/', (_req, res) => {
-  res.json({ message: 'StockRoom Inventory Core API is running' });
-});
-
-app.get('/health', async (_req, res) => {
-  try {
-    await pgPool.query('SELECT 1');
-  } catch {
-    res.status(503).json({ status: 'degraded', postgres: 'unavailable' });
-    return;
-  }
-
-  try {
-    await redis.ping();
-  } catch {
-    res.status(503).json({ status: 'degraded', postgres: 'up', redis: 'unavailable' });
-    return;
-  }
-
-  res.status(200).json({ status: 'ok', postgres: 'up', redis: 'up' });
-});
-
-app.use('/api/v1', v1Router);
-
 initSocketServer(server);
 
 async function startServer(): Promise<void> {
   await pgPool.query('SELECT 1');
+  const transferSchema = await pgPool.query<{ present: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM pg_constraint
+       WHERE conrelid = 'transfers'::regclass
+         AND contype = 'c'
+         AND pg_get_constraintdef(oid) LIKE '%DRAFT%'
+         AND pg_get_constraintdef(oid) LIKE '%DISPATCHED%'
+     ) AS present`,
+  );
+  if (!transferSchema.rows[0].present) {
+    throw new Error('Apply migration 007_two_step_transfers_draft_dispatched.sql');
+  }
+  const ledgerSchema = await pgPool.query<{ present: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'stock_ledger'
+         AND column_name = 'created_at'
+     ) AS present`,
+  );
+  if (!ledgerSchema.rows[0].present) {
+    throw new Error('Apply migration 007_two_step_transfers_draft_dispatched.sql');
+  }
   const sequence = await pgPool.query<{ present: boolean }>(
     `SELECT to_regclass('stock_update_revision_seq') IS NOT NULL AS present`,
   );
@@ -117,30 +114,3 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 void startServer().catch((error: unknown) => {
   void handleStartupFailure(error);
 });
-
-function cors(): express.RequestHandler {
-  const allowedOrigins = new Set(
-    (process.env.FRONTEND_URL || 'http://localhost:5173,http://127.0.0.1:5173')
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter(Boolean),
-  );
-  return (req, res, next) => {
-    const origin = req.headers.origin;
-    if (origin && !allowedOrigins.has(origin)) {
-      res.status(403).json({ error: 'Origin is not allowed' });
-      return;
-    }
-    if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-    if (req.method === 'OPTIONS') {
-      res.sendStatus(204);
-      return;
-    }
-
-    next();
-  };
-}

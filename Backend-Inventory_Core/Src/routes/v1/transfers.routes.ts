@@ -5,6 +5,11 @@ import { requireAuth, requireRoles, assertSiteAccess } from '../../middleware/au
 import { withRedisLock } from '../../utils/lock';
 import { emitStockUpdated, emitTransferUpdated } from '../../realtime/socket';
 import { appendMovement } from '../../services/movement-ledger.service';
+import {
+  assertStandardAllocatableStatus,
+  assertValidUnitTransition,
+  UnitStatus,
+} from '../../services/unit-lifecycle.service';
 
 const router = Router();
 
@@ -40,7 +45,7 @@ router.get('/available-units', requireAuth, requireRoles('ADMINISTRATOR', 'CENTR
      FROM inventory_units u
      JOIN products p ON p.id = u.product_id
      WHERE u.company_id = $1 AND u.site_id = $2
-       AND u.status IN ('SEALED', 'OPEN_BOX', 'DEMO')
+       AND u.status IN ('SEALED', 'OPEN_BOX')
        AND u.needs_correction = FALSE
        AND ($3::uuid IS NULL OR u.product_id = $3)
      ORDER BY p.sku, u.created_at`,
@@ -54,6 +59,7 @@ const dispatchSchema = z.object({
   fromSiteId: z.string().uuid(),
   toSiteId: z.string().uuid(),
   vehicleRef: z.string().trim().optional(),
+  mode: z.enum(['DRAFT', 'IMMEDIATE']).default('IMMEDIATE'),
   items: z.array(
     z.object({
       productId: z.string().uuid(),
@@ -119,8 +125,159 @@ router.get('/:id', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', '
     imeiSecondary: row.imeiSecondary,
     serialNumber: row.serialNumber,
   }));
-  res.json({ transfer, items });
+  const stockInTransit =
+    transfer.status === 'IN_TRANSIT' || transfer.status === 'DISPATCHED'
+      ? items.reduce((sum, item) => sum + Number(item.dispatchedQty || 0), 0)
+      : 0;
+  res.json({ transfer: { ...transfer, stockInTransit }, items });
 });
+
+interface DispatchLineInput {
+  companyId: string;
+  userId: string;
+  transferId: string;
+  transferNo: string;
+  fromSiteId: string;
+  productId: string;
+  unitId?: string | null;
+  quantity: number;
+  insertTransferItem: boolean;
+  trackInTransitLedger: boolean;
+}
+
+async function dispatchTransferLine(client: import('pg').PoolClient, input: DispatchLineInput): Promise<void> {
+  const {
+    companyId,
+    userId,
+    transferId,
+    transferNo,
+    fromSiteId,
+    productId,
+    unitId,
+    quantity,
+    insertTransferItem,
+    trackInTransitLedger,
+  } = input;
+
+  if (unitId) {
+    const uRes = await client.query(
+      `SELECT id, status, site_id, needs_correction
+       FROM inventory_units
+       WHERE id = $1 AND company_id = $2 AND product_id = $3
+       FOR UPDATE`,
+      [unitId, companyId, productId]
+    );
+    if (uRes.rowCount === 0) {
+      throw Object.assign(new Error('Not found'), { statusCode: 404 });
+    }
+    const unit = uRes.rows[0] as { id: string; status: UnitStatus; site_id: string | null; needs_correction: boolean };
+    if (unit.site_id !== fromSiteId) {
+      throw Object.assign(new Error(`Unit is not located at origin site (status=${unit.status})`), { statusCode: 409 });
+    }
+    if (unit.needs_correction) {
+      throw Object.assign(new Error('Unit is quarantined for IMEI/serial correction'), { statusCode: 422 });
+    }
+    assertStandardAllocatableStatus(unit.status, 'standard stock transfer/allocation');
+    assertValidUnitTransition(unit.status, 'IN_TRANSIT');
+
+    await client.query(
+      `UPDATE inventory_units SET status = 'IN_TRANSIT', site_id = NULL, location_id = NULL, updated_at = NOW() WHERE id = $1`,
+      [unit.id]
+    );
+
+    if (insertTransferItem) {
+      await client.query(
+        `INSERT INTO transfer_items (transfer_id, product_id, unit_id, dispatched_qty)
+         VALUES ($1, $2, $3, 1)`,
+        [transferId, productId, unit.id]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, reason, actor_user_id)
+       VALUES ($1, $2, $3, 'IN_TRANSIT', $4, $5, $6)`,
+      [companyId, unit.id, unit.status, fromSiteId, `Dispatched on transfer ${transferNo}`, userId]
+    );
+
+    const priorStatus = unit.status === 'OPEN_BOX' ? 'OPEN_BOX' : 'SEALED';
+    await appendMovement(client, {
+      companyId,
+      siteId: fromSiteId,
+      productId,
+      movementType: 'TRANSFER_OUT',
+      stockStatus: priorStatus,
+      deltaQty: -1,
+      unitId: unit.id,
+      actorUserId: userId,
+      referenceType: 'TRANSFER',
+      referenceId: transferNo,
+    });
+
+    if (trackInTransitLedger) {
+      await appendMovement(client, {
+        companyId,
+        siteId: fromSiteId,
+        productId,
+        movementType: 'TRANSFER_OUT',
+        stockStatus: 'IN_TRANSIT',
+        deltaQty: 1,
+        unitId: unit.id,
+        actorUserId: userId,
+        referenceType: 'TRANSFER',
+        referenceId: transferNo,
+      });
+    }
+  } else {
+    const balRes = await client.query(
+      `SELECT COALESCE(running_balance, 0)::int AS bal
+       FROM stock_ledger WHERE company_id = $1 AND product_id = $2 AND site_id = $3
+       ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
+      [companyId, productId, fromSiteId]
+    );
+    const currentBal = balRes.rows[0]?.bal ?? 0;
+    if (currentBal < quantity) {
+      throw Object.assign(new Error('Insufficient stock at origin site'), { statusCode: 409 });
+    }
+    const newBal = currentBal - quantity;
+    await client.query(
+      `INSERT INTO stock_ledger (
+         company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
+         reason_code, reference_no, actor_user_id
+       ) VALUES ($1, $2, $3, 'TRANSFER_OUT', $4, $5, 'TRANSFER_DISPATCH', $6, $7)`,
+      [companyId, productId, fromSiteId, -quantity, newBal, transferNo, userId]
+    );
+    await appendMovement(client, {
+      companyId,
+      siteId: fromSiteId,
+      productId,
+      movementType: 'TRANSFER_OUT',
+      stockStatus: 'SEALED',
+      deltaQty: -quantity,
+      actorUserId: userId,
+      referenceType: 'TRANSFER',
+      referenceId: transferNo,
+    });
+    if (trackInTransitLedger) {
+      await appendMovement(client, {
+        companyId,
+        siteId: fromSiteId,
+        productId,
+        movementType: 'TRANSFER_OUT',
+        stockStatus: 'IN_TRANSIT',
+        deltaQty: quantity,
+        actorUserId: userId,
+        referenceType: 'TRANSFER',
+        referenceId: transferNo,
+      });
+    }
+    if (insertTransferItem) {
+      await client.query(
+        `INSERT INTO transfer_items (transfer_id, product_id, dispatched_qty) VALUES ($1, $2, $3)`,
+        [transferId, productId, quantity]
+      );
+    }
+  }
+}
 
 router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
   const parsed = dispatchSchema.safeParse(req.body);
@@ -129,7 +286,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
     return;
   }
 
-  const { transferNo, fromSiteId, toSiteId, vehicleRef, items } = parsed.data;
+  const { transferNo, fromSiteId, toSiteId, vehicleRef, mode, items } = parsed.data;
   const { companyId, userId } = req.auth!;
 
   if (fromSiteId === toSiteId) {
@@ -141,106 +298,80 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
     return;
   }
 
-  const lockKeys = items
-    .filter((i) => i.unitId)
-    .map((i) => `lock:unit:${companyId}:${i.unitId}`)
-    .sort();
+  const lockKeys =
+    mode === 'IMMEDIATE'
+      ? items.filter((i) => i.unitId).map((i) => `lock:unit:${companyId}:${i.unitId}`).sort()
+      : [];
 
-  const executeDispatch = async () => {
+  const executeCreate = async () => {
     const client = await pgPool.connect();
     try {
       await client.query('BEGIN');
 
+      const siteCheckRes = await client.query<{ id: string }>(
+        `SELECT id FROM sites WHERE id = ANY($1::uuid[]) AND company_id = $2 AND is_active = TRUE`,
+        [[fromSiteId, toSiteId], companyId]
+      );
+      if (siteCheckRes.rowCount !== 2) {
+        throw Object.assign(new Error('Origin or destination site not found in company scope'), { statusCode: 404 });
+      }
+
+      const initialStatus = mode === 'DRAFT' ? 'DRAFT' : 'IN_TRANSIT';
       const trRes = await client.query(
         `INSERT INTO transfers (company_id, transfer_no, from_site_id, to_site_id, vehicle_ref, status, dispatched_by)
-         VALUES ($1, $2, $3, $4, $5, 'IN_TRANSIT', $6)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING id, transfer_no, status, dispatched_at`,
-        [companyId, transferNo, fromSiteId, toSiteId, vehicleRef || null, userId]
+        [companyId, transferNo, fromSiteId, toSiteId, vehicleRef || null, initialStatus, userId]
       );
       const transfer = trRes.rows[0];
 
-      for (const item of items) {
-        if (item.unitId) {
-          const uRes = await client.query(
-            `SELECT id, status, site_id, needs_correction
-             FROM inventory_units
-             WHERE id = $1 AND company_id = $2 AND product_id = $3
-             FOR UPDATE`,
-            [item.unitId, companyId, item.productId]
+      if (mode === 'DRAFT') {
+        for (const item of items) {
+          const prodRes = await client.query(
+            `SELECT id, is_serialized FROM products WHERE id = $1 AND company_id = $2`,
+            [item.productId, companyId]
           );
-          if (uRes.rowCount === 0) {
-            throw Object.assign(new Error('Not found'), { statusCode: 404 });
+          if (prodRes.rowCount === 0) {
+            throw Object.assign(new Error('Product not found in company scope'), { statusCode: 404 });
           }
-          const unit = uRes.rows[0];
-          if (unit.site_id !== fromSiteId || !['SEALED', 'OPEN_BOX', 'DEMO'].includes(unit.status) || unit.needs_correction) {
-            throw Object.assign(new Error(`Unit is not transferable from origin site (status=${unit.status})`), { statusCode: 409 });
+          if (item.unitId) {
+            const uRes = await client.query<{ id: string; status: UnitStatus; site_id: string | null }>(
+              `SELECT id, status, site_id FROM inventory_units WHERE id = $1 AND company_id = $2 AND product_id = $3`,
+              [item.unitId, companyId, item.productId]
+            );
+            if (uRes.rowCount === 0) {
+              throw Object.assign(new Error('Unit not found in company scope'), { statusCode: 404 });
+            }
+            if (uRes.rows[0].site_id !== fromSiteId) {
+              throw Object.assign(new Error('Unit is not located at origin site'), { statusCode: 409 });
+            }
+            assertStandardAllocatableStatus(uRes.rows[0].status, 'draft transfer creation');
           }
-
-          await client.query(
-            `UPDATE inventory_units SET status = 'IN_TRANSIT', site_id = NULL, updated_at = NOW() WHERE id = $1`,
-            [unit.id]
-          );
-
           await client.query(
             `INSERT INTO transfer_items (transfer_id, product_id, unit_id, dispatched_qty)
-             VALUES ($1, $2, $3, 1)`,
-            [transfer.id, item.productId, unit.id]
-          );
-
-          await client.query(
-            `INSERT INTO unit_history (company_id, unit_id, from_status, to_status, from_site_id, reason, actor_user_id)
-             VALUES ($1, $2, $3, 'IN_TRANSIT', $4, $5, $6)`,
-            [companyId, unit.id, unit.status, fromSiteId, `Dispatched on transfer ${transferNo}`, userId]
-          );
-
-          await appendMovement(client, {
-            companyId,
-            siteId: fromSiteId,
-            productId: item.productId,
-            movementType: 'TRANSFER_OUT',
-            stockStatus: unit.status === 'DEMO' || unit.status === 'OPEN_BOX' ? unit.status : 'SEALED',
-            deltaQty: -1,
-            unitId: unit.id,
-            actorUserId: userId,
-            referenceType: 'TRANSFER',
-            referenceId: transferNo,
-          });
-        } else {
-          // Quantity-tracked item deduction
-          const balRes = await client.query(
-            `SELECT COALESCE(running_balance, 0)::int AS bal
-             FROM stock_ledger WHERE company_id = $1 AND product_id = $2 AND site_id = $3
-             ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
-            [companyId, item.productId, fromSiteId]
-          );
-          const currentBal = balRes.rows[0]?.bal ?? 0;
-          if (currentBal < item.quantity) {
-            throw Object.assign(new Error('Insufficient stock at origin site'), { statusCode: 409 });
-          }
-          const newBal = currentBal - item.quantity;
-          await client.query(
-            `INSERT INTO stock_ledger (
-               company_id, product_id, site_id, txn_type, quantity_delta, running_balance,
-               reason_code, reference_no, actor_user_id
-             ) VALUES ($1, $2, $3, 'TRANSFER_OUT', $4, $5, 'TRANSFER_DISPATCH', $6, $7)`,
-            [companyId, item.productId, fromSiteId, -item.quantity, newBal, transferNo, userId]
-          );
-          await appendMovement(client, {
-            companyId,
-            siteId: fromSiteId,
-            productId: item.productId,
-            movementType: 'TRANSFER_OUT',
-            stockStatus: 'SEALED',
-            deltaQty: -item.quantity,
-            actorUserId: userId,
-            referenceType: 'TRANSFER',
-            referenceId: transferNo,
-          });
-          await client.query(
-            `INSERT INTO transfer_items (transfer_id, product_id, dispatched_qty) VALUES ($1, $2, $3)`,
-            [transfer.id, item.productId, item.quantity]
+             VALUES ($1, $2, $3, $4)`,
+            [transfer.id, item.productId, item.unitId || null, item.unitId ? 1 : item.quantity]
           );
         }
+
+        await client.query('COMMIT');
+        res.status(201).json({ transfer: { ...transfer, stockInTransit: 0 } });
+        return;
+      }
+
+      for (const item of items) {
+        await dispatchTransferLine(client, {
+          companyId,
+          userId,
+          transferId: transfer.id,
+          transferNo,
+          fromSiteId,
+          productId: item.productId,
+          unitId: item.unitId,
+          quantity: item.quantity,
+          insertTransferItem: true,
+          trackInTransitLedger: false,
+        });
       }
 
       await client.query('COMMIT');
@@ -259,7 +390,7 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
       res.status(201).json({ transfer });
     } catch (err: any) {
       await client.query('ROLLBACK');
-      res.status(err?.statusCode || 500).json({ error: err?.message || 'Transfer dispatch failed' });
+      res.status(err?.statusCode || 500).json({ error: err?.message || 'Transfer creation failed' });
     } finally {
       client.release();
     }
@@ -267,12 +398,108 @@ router.post('/', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'ST
 
   if (lockKeys.length > 0) {
     try {
-      await withRedisLock(lockKeys[0], 5000, executeDispatch);
+      await withRedisLock(lockKeys[0], 5000, executeCreate);
     } catch (err: any) {
       res.status(err?.statusCode || 409).json({ error: err?.message || 'Concurrent operation conflict' });
     }
   } else {
-    await executeDispatch();
+    await executeCreate();
+  }
+});
+
+router.post('/:id/dispatch', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_STORE', 'STORE_MANAGER'), async (req, res) => {
+  const transferId = req.params.id;
+  const { companyId, userId } = req.auth!;
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const trRes = await client.query<{
+      id: string;
+      transfer_no: string;
+      from_site_id: string;
+      to_site_id: string;
+      status: string;
+    }>(
+      `SELECT id, transfer_no, from_site_id, to_site_id, status
+       FROM transfers WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+      [transferId, companyId]
+    );
+    if (trRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      res.status(404).json({ error: 'Transfer not found' });
+      return;
+    }
+
+    const transfer = trRes.rows[0];
+    if (!assertSiteAccess(req.auth!, transfer.from_site_id)) {
+      await client.query('ROLLBACK');
+      res.status(403).json({ error: 'Not authorized to dispatch from origin site' });
+      return;
+    }
+
+    if (transfer.status !== 'DRAFT') {
+      await client.query('ROLLBACK');
+      res.status(409).json({ error: `Transfer cannot be dispatched from status ${transfer.status}; expected DRAFT` });
+      return;
+    }
+
+    const tiRes = await client.query<{
+      id: string;
+      product_id: string;
+      unit_id: string | null;
+      dispatched_qty: number;
+    }>(
+      `SELECT id, product_id, unit_id, dispatched_qty
+       FROM transfer_items WHERE transfer_id = $1 FOR UPDATE`,
+      [transfer.id]
+    );
+
+    let stockInTransit = 0;
+    for (const line of tiRes.rows) {
+      await dispatchTransferLine(client, {
+        companyId,
+        userId,
+        transferId: transfer.id,
+        transferNo: transfer.transfer_no,
+        fromSiteId: transfer.from_site_id,
+        productId: line.product_id,
+        unitId: line.unit_id,
+        quantity: line.dispatched_qty,
+        insertTransferItem: false,
+        trackInTransitLedger: true,
+      });
+      stockInTransit += line.dispatched_qty;
+    }
+
+    const updRes = await client.query(
+      `UPDATE transfers
+       SET status = 'DISPATCHED', dispatched_by = $1, dispatched_at = NOW()
+       WHERE id = $2
+       RETURNING id, transfer_no AS "transferNo", status, from_site_id AS "fromSiteId", to_site_id AS "toSiteId", dispatched_at AS "dispatchedAt"`,
+      [userId, transfer.id]
+    );
+
+    await client.query('COMMIT');
+    emitTransferUpdated(companyId, {
+      transferId: transfer.id,
+      transferNo: transfer.transfer_no,
+      status: 'DISPATCHED',
+      fromSiteId: transfer.from_site_id,
+      toSiteId: transfer.to_site_id,
+    });
+    emitStockUpdated(companyId, {
+      source: 'transfer_dispatch',
+      siteId: transfer.from_site_id,
+      referenceNo: transfer.transfer_no,
+    });
+
+    res.json({ transfer: { ...updRes.rows[0], stockInTransit }, stockInTransit });
+  } catch (err: any) {
+    await client.query('ROLLBACK');
+    res.status(err?.statusCode || 500).json({ error: err?.message || 'Transfer dispatch failed' });
+  } finally {
+    client.release();
   }
 });
 
@@ -303,7 +530,7 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
     await client.query('BEGIN');
 
     const trRes = await client.query(
-      `SELECT id, transfer_no, to_site_id, status
+      `SELECT id, transfer_no, from_site_id, to_site_id, status
        FROM transfers WHERE id = $1 AND company_id = $2 FOR UPDATE`,
       [transferId, companyId]
     );
@@ -321,8 +548,14 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
       return;
     }
 
+    if (transfer.status === 'DRAFT') {
+      await client.query('ROLLBACK');
+      res.status(409).json({ error: 'Cannot receive a DRAFT transfer; dispatch it first' });
+      return;
+    }
+
     // Acceptance Gate 6: A transfer cannot be received twice
-    if (transfer.status !== 'IN_TRANSIT') {
+    if (transfer.status !== 'IN_TRANSIT' && transfer.status !== 'DISPATCHED') {
       await client.query('ROLLBACK');
       res.status(409).json({ error: `Transfer already closed with status ${transfer.status}` });
       return;
@@ -340,6 +573,9 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
       if (!line) {
         throw Object.assign(new Error(`Transfer item ${incoming.transferItemId} not found`), { statusCode: 400 });
       }
+      if (incoming.receivedQty > line.dispatched_qty) {
+        throw Object.assign(new Error('Received quantity cannot exceed dispatched quantity'), { statusCode: 400 });
+      }
       if (incoming.receivedQty < line.dispatched_qty) {
         hasShortfall = true;
       }
@@ -348,6 +584,21 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
         `UPDATE transfer_items SET received_qty = $1, discrepancy_note = $2 WHERE id = $3`,
         [incoming.receivedQty, incoming.discrepancyNote || null, line.id]
       );
+
+      if (transfer.status === 'DISPATCHED') {
+        await appendMovement(client, {
+          companyId,
+          siteId: transfer.from_site_id,
+          productId: line.product_id,
+          movementType: 'TRANSFER_IN',
+          stockStatus: 'IN_TRANSIT',
+          deltaQty: -line.dispatched_qty,
+          unitId: line.unit_id ?? null,
+          actorUserId: userId,
+          referenceType: 'TRANSFER',
+          referenceId: transfer.transfer_no,
+        });
+      }
 
       if (line.unit_id && incoming.receivedQty === 1) {
         await client.query(
@@ -425,7 +676,7 @@ router.post('/:id/receive', requireAuth, requireRoles('ADMINISTRATOR', 'CENTRAL_
       siteId: transfer.to_site_id,
       referenceNo: transfer.transfer_no,
     });
-    res.json({ transferId, status: finalStatus });
+    res.json({ transferId, status: finalStatus, stockInTransit: 0 });
   } catch (err: any) {
     await client.query('ROLLBACK');
     res.status(err?.statusCode || 500).json({ error: err?.message || 'Transfer receive failed' });
