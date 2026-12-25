@@ -151,6 +151,43 @@ describe('two-step stock transfers', () => {
     expect(response.body.reconciliation.discrepancies.filter((entry: { productId: string }) => entry.productId === productId)).toEqual([]);
   }
 
+  it('has transfer and ledger timestamps plus lowercase draft status after migrations', async () => {
+    const columns = await db.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name IN ('transfers', 'stock_ledger')
+         AND column_name = 'created_at'
+       ORDER BY table_name`,
+    );
+    expect(columns.rows.map((row) => row.table_name)).toEqual(['stock_ledger', 'transfers']);
+
+    const statusConstraint = await db.query<{ definition: string }>(
+      `SELECT pg_get_constraintdef(oid) AS definition
+       FROM pg_constraint
+       WHERE conrelid = 'transfers'::regclass
+         AND conname = 'transfers_status_check'`,
+    );
+    expect(statusConstraint.rows[0]?.definition).toContain("'draft'");
+    expect(statusConstraint.rows[0]?.definition).toContain("'dispatched'");
+  });
+
+  it('can safely rerun the transfer and ledger timestamp repair migration', async () => {
+    const migration = readFileSync(
+      join(process.cwd(), 'migrations', '013_repair_transfer_ledger_timestamps.sql'),
+      'utf8',
+    );
+    await db.exec(migration);
+
+    const columns = await db.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name IN ('transfers', 'stock_ledger')
+         AND column_name = 'created_at'
+       ORDER BY table_name`,
+    );
+    expect(columns.rows.map((row) => row.table_name)).toEqual(['stock_ledger', 'transfers']);
+  });
+
   it('moves exactly one unit from its source location to transit, then to the destination', async () => {
     const transfer = await createDraft(true);
     expect(await bucket(transfer.productId, sourceSiteId, sourceLocationId, 'SEALED')).toBe(2);

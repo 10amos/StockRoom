@@ -146,7 +146,24 @@ shared database. Vitest requires Node.js 22.12 or newer within the Node 22 line.
 
 ## Live stock and concurrency
 
-Apply migrations through `012_stock_update_sequence.sql` before starting the API.
+Apply migrations through `013_repair_transfer_ledger_timestamps.sql` before
+starting the API. Migration `013` repairs missing transfer and legacy-ledger
+timestamps and normalizes transfer statuses after installations that encountered
+the conflicting `007` migration files. Missing timestamps are added with a
+`NOW()` default to preserve existing rows. The migration does not update or
+delete append-only ledger rows.
+
+After applying migrations, if the database has Prisma migration metadata, check
+for unfinished migrations with:
+
+```sql
+SELECT migration_name, started_at, finished_at, rolled_back_at, logs
+FROM _prisma_migrations
+WHERE finished_at IS NULL AND rolled_back_at IS NULL;
+```
+
+This repository's deployed schema migrations are SQL files under `migrations/`;
+it does not include a `prisma/migrations` directory.
 Stock is the sum of immutable movements for a variant, site, location and status,
 not a column on a single item. The movement service locks the variant and publishes
 a PostgreSQL notification inside the transaction. PostgreSQL delivers it only on

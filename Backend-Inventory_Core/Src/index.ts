@@ -47,6 +47,16 @@ async function startServer(): Promise<void> {
     `SELECT to_regclass('stock_update_revision_seq') IS NOT NULL AS present`,
   );
   if (!sequence.rows[0].present) throw new Error('Apply migration 012_stock_update_sequence.sql');
+  const transferLedgerTimestamps = await pgPool.query<{ present: boolean }>(
+    `SELECT COUNT(DISTINCT table_name) = 2 AS present
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name IN ('transfers', 'stock_ledger')
+       AND column_name = 'created_at'`,
+  );
+  if (!transferLedgerTimestamps.rows[0].present) {
+    throw new Error('Apply migration 013_repair_transfer_ledger_timestamps.sql');
+  }
   await redis.ping();
   closeStockListener = await startStockListener();
 
